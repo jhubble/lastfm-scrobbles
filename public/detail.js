@@ -4,6 +4,8 @@ const type = query.get('type') || '';
 const name = query.get('name') || '';
 const artist = query.get('artist') || '';
 const categoryFilter = query.get('category') || 'all';
+let detailScrobbles = [];
+let albumVariantCandidates = null;
 const yieldToBrowser = () => new Promise(resolve => requestAnimationFrame(resolve));
 function updateLoadingStep(step, message) {
   document.querySelectorAll('[data-loading-step]').forEach(item => {
@@ -58,6 +60,62 @@ function renderAppliedVariants() {
     const heading = document.createElement('strong'); heading.textContent = `${label}: `;
     row.append(heading, document.createTextNode(values.join(' · ')));
     content.append(row);
+  }
+}
+
+function renderAlbumVariantPicker() {
+  const section = document.getElementById('albumVariantPicker');
+  const root = document.getElementById('albumVariantChoices');
+  const status = document.getElementById('albumVariantStatus');
+  root.replaceChildren(); status.textContent = '';
+  if (type !== 'album') { section.hidden = true; return; }
+  albumVariantCandidates ||= ScrobbleVariants.detect(detailScrobbles).albums;
+  const candidate = albumVariantCandidates.find(group =>
+    norm(group.artist) === norm(ScrobbleVariants.resolveArtist(artist))
+      && (ScrobbleVariants.rawKey(group.canonical) === ScrobbleVariants.rawKey(name)
+        || group.variants.some(value => ScrobbleVariants.rawKey(value) === ScrobbleVariants.rawKey(name))));
+  if (!candidate) { section.hidden = true; return; }
+  section.hidden = false;
+  const chosen = ScrobbleVariants.resolveAlbum(artist, name);
+  for (const value of candidate.variants) {
+    const label = document.createElement('label');
+    label.style.cssText = 'display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid #323238;cursor:pointer;overflow-wrap:anywhere';
+    const radio = document.createElement('input'); radio.type = 'radio'; radio.name = 'album-canonical';
+    radio.checked = ScrobbleVariants.rawKey(value) === ScrobbleVariants.rawKey(chosen);
+    const count = Number(candidate.counts[value] || 0);
+    const text = document.createElement('span'); text.textContent = `${value} · ${count.toLocaleString()} scrobbles${radio.checked ? ' · canonical' : ''}`;
+    radio.addEventListener('change', () => saveAlbumCanonical(candidate, value));
+    label.append(radio, text); root.append(label);
+  }
+}
+
+async function saveAlbumCanonical(candidate, canonical) {
+  const status = document.getElementById('albumVariantStatus');
+  document.querySelectorAll('#albumVariantChoices input').forEach(input => { input.disabled = true; });
+  status.textContent = 'Saving canonical album name…';
+  try {
+    const variants = await ScrobbleVariants.load(username);
+    const groups = structuredClone(variants.groups);
+    const decisions = structuredClone(variants.decisions);
+    const matches = item => (item.variants || []).some(value => candidate.variants.includes(value))
+      && ScrobbleVariants.rawKey(item.artist) === ScrobbleVariants.rawKey(candidate.artist);
+    const priorGroups = groups.albums.filter(matches);
+    const priorDecisions = decisions.albums.filter(matches);
+    groups.albums = groups.albums.filter(item => !matches(item));
+    decisions.albums = decisions.albums.filter(item => !matches(item));
+    const mergedVariants = [...new Set([
+      ...priorGroups.flatMap(group => group.variants || []),
+      ...priorDecisions.flatMap(group => group.variants || []),
+      ...candidate.variants,
+    ])];
+    groups.albums.push({ artist: candidate.artist, canonical, variants: mergedVariants });
+    await ScrobbleVariants.save(username, groups, decisions);
+    albumVariantCandidates = ScrobbleVariants.detect(detailScrobbles).albums;
+    render(detailScrobbles);
+    status.textContent = `Saved “${canonical}” as the canonical album name.`;
+  } catch (error) {
+    render(detailScrobbles);
+    status.textContent = `Could not save canonical album: ${error.message}`;
   }
 }
 
@@ -339,10 +397,12 @@ function buildRelatedTable(title, records, kind, emptyText, itemHeading, related
 }
 
 function render(scrobbles) {
+  detailScrobbles = scrobbles;
   const scoped = scrobbles.filter(track => categoryFilter === 'all' || ScrobbleCategories.includesCategory(ScrobbleCategories.category(username, track), categoryFilter));
   const selected = scoped.filter(matches);
   if (!selected.length) throw new Error('No listening history was found for this item.');
   renderAppliedVariants();
+  renderAlbumVariantPicker();
   const allEntries = entityEntries(scoped, type);
   const currentYear = new Date().getFullYear();
   const yearTracks = scoped.filter(track => dateOf(track)?.getFullYear() === currentYear);

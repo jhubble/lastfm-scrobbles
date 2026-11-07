@@ -242,11 +242,19 @@ app.get('/', (req, res) => {
   res.sendFile(indexPath);
 });
 
-// Ensure data directory exists
+// Prepare local storage. mkdir with recursive:true is safe when the directory
+// already exists; it does not clear or replace any saved scrobbles.
 try {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+  const createdPath = await fs.mkdir(DATA_DIR, { recursive: true });
+  logger.info('Storage', createdPath
+    ? `Created data directory ${createdPath}`
+    : `Data directory already exists at ${DATA_DIR}; keeping its saved files`);
+
+  // Keep normalization settings in the data directory, migrating the old
+  // project-root config only when no data-directory copy exists yet.
   try {
     await fs.access(NORMALIZATION_CONFIG_PATH);
+    logger.info('Storage', `Using existing normalization rules at ${NORMALIZATION_CONFIG_PATH}`);
   } catch (err) {
     if (err.code !== 'ENOENT') throw err;
     // Migrate the former project-root config once, preserving its rules.
@@ -256,10 +264,13 @@ try {
       logger.info('Storage', `Migrated normalization rules to ${NORMALIZATION_CONFIG_PATH}`);
     } catch (legacyErr) {
       if (legacyErr.code !== 'ENOENT') throw legacyErr;
+      logger.info('Storage', `No saved normalization rules found; defaults will be used until rules are saved`);
     }
   }
+
+  // Initialize the MusicBrainz cache/database in the same storage directory.
   await initMusicBrainz({ dataDir: DATA_DIR, logger });
-  logger.info('Storage', `Data directory initialized at ${DATA_DIR}`);
+  logger.info('Storage', `Storage startup complete. Scrobbles, settings, and MusicBrainz cache use ${DATA_DIR}`);
 } catch (err) {
   logger.error('Storage', `Failed to initialize data directory: ${err.message}`, err);
 }
@@ -374,7 +385,7 @@ async function saveScrobbles(username, scrobbles) {
 async function saveCompactScrobbles(username, scrobbles) {
   const normalizationConfig = JSON.parse(await fs.readFile(NORMALIZATION_CONFIG_PATH, 'utf8'));
   const compactList = normalizeScrobbleItems(scrobbles, normalizationConfig)
-    .map(({ name, artist, album, date, mbid }) => ({ name, artist, album, date, ...(mbid ? { mbid } : {}) }));
+    .map(({ name, artist, album, date, mbid, normalization }) => ({ name, artist, album, date, ...(mbid ? { mbid } : {}), ...(normalization ? { normalization } : {}) }));
   const compactPath = getCompactDataFilePath(username);
   const temporaryPath = `${compactPath}.${randomUUID()}.tmp`;
   await fs.writeFile(temporaryPath, JSON.stringify(compactList));
@@ -1163,26 +1174,41 @@ app.put('/api/scrobbles/:username/categories/bulk', async (req, res) => {
 
 app.get('/api/scrobbles/:username', async (req, res) => {
   const username = req.params.username.trim();
-  const rawScrobbles = await loadAnalysisScrobbles(username);
-  const config = await loadPreprocessingRules(DATA_DIR, username);
-  const scrobbles = preprocessScrobbles(rawScrobbles, config);
-  if (scrobbles.length === 0) {
-    return res.json({ username, scrobbles: [] });
-  }
+  const compactPath = getCompactDataFilePath(username);
+  const fullPath = getDataFilePath(username);
+  logger.info('ScrobbleAPI', `Loading analysis scrobbles for "${username}"`, { compactPath, fullPath });
+  try {
+    const rawScrobbles = await loadAnalysisScrobbles(username);
+    const config = await loadPreprocessingRules(DATA_DIR, username);
+    const scrobbles = preprocessScrobbles(rawScrobbles, config);
+    if (scrobbles.length === 0) {
+      logger.warn('ScrobbleAPI', `No scrobbles available for "${username}" after loading local data`, {
+        rawCount: rawScrobbles.length,
+        compactPath,
+        fullPath,
+        hint: 'The compact cache may be missing or empty, and no full scrobble export was available to rebuild it.',
+      });
+      return res.json({ username, scrobbles: [] });
+    }
 
-  const firstUts = Number(scrobbles[0]?.date?.uts || 0);
-  const lastUts = Number(scrobbles[scrobbles.length - 1]?.date?.uts || firstUts);
-  const spanMonths = Math.ceil(Math.max(0, lastUts - firstUts) / 86400) / 30.4375;
-  return res.json({
-    username,
-    scrobbles,
-    stats: {
-      totalScrobbles: scrobbles.length,
-      firstScrobble: new Date(firstUts * 1000).toISOString(),
-      lastScrobble: new Date(lastUts * 1000).toISOString(),
-      scrobblesPerMonth: spanMonths > 0 ? (scrobbles.length / spanMonths).toFixed(2) : scrobbles.length,
-    },
-  });
+    const firstUts = Number(scrobbles[0]?.date?.uts || 0);
+    const lastUts = Number(scrobbles[scrobbles.length - 1]?.date?.uts || firstUts);
+    const spanMonths = Math.ceil(Math.max(0, lastUts - firstUts) / 86400) / 30.4375;
+    logger.info('ScrobbleAPI', `Loaded ${scrobbles.length} analysis scrobbles for "${username}"`, { rawCount: rawScrobbles.length });
+    return res.json({
+      username,
+      scrobbles,
+      stats: {
+        totalScrobbles: scrobbles.length,
+        firstScrobble: new Date(firstUts * 1000).toISOString(),
+        lastScrobble: new Date(lastUts * 1000).toISOString(),
+        scrobblesPerMonth: spanMonths > 0 ? (scrobbles.length / spanMonths).toFixed(2) : scrobbles.length,
+      },
+    });
+  } catch (err) {
+    logger.error('ScrobbleAPI', `Failed to load analysis scrobbles for "${username}" (compact: ${compactPath}; full: ${fullPath}): ${err.message}`, err);
+    return res.status(500).json({ error: `Could not load local scrobbles for ${username}: ${err.message}` });
+  }
 });
 
 app.post('/api/scrobbles/throttle', (req, res) => {

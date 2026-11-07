@@ -2,7 +2,11 @@
   let saved = { version: 1, groups: { artists: [], albums: [], tracks: [] }, decisions: { artists: [], albums: [], tracks: [] } };
   let indexes = { artists: new Map(), albums: new Map(), tracks: new Map() };
   const rawKey = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
-  const text = value => typeof value === 'string' ? value : value?.['#text'] || value?.name || '';
+  const text = value => {
+    if (typeof value === 'string') return value;
+    const nested = value?.['#text'] ?? value?.name ?? '';
+    return typeof nested === 'string' ? nested : nested == null ? '' : String(nested);
+  };
   const clean = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '')
     .replace(/[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, '')
     .toLocaleLowerCase()
@@ -69,9 +73,10 @@
   const detect = scrobbles => {
     const tables = { artists: new Map(), albums: new Map(), tracks: new Map() };
     for (const track of scrobbles) {
-      const artist = text(track.artist) || 'Unknown artist';
-      const album = text(track.album);
-      const title = text(track.name) || 'Unknown track';
+      const original = track.normalization?.original || {};
+      const artist = text(original.artist) || text(track.artist) || 'Unknown artist';
+      const album = text(original.album ?? track.album);
+      const title = text(original.track) || text(track.name) || 'Unknown track';
       const add = (type, name, parent = '') => {
         if (!name) return;
         const signature = groupKey(type, parent, name);
@@ -88,13 +93,13 @@
     return Object.fromEntries(Object.entries(tables).map(([type, table]) => [type, [...table.values()]
       .filter(group => group.counts.size > 1)
       .map(group => {
-        const variants = [...group.counts.keys()].sort((a, b) => a.localeCompare(b));
+        const variants = [...group.counts.keys()].sort((a, b) => String(a || '').localeCompare(String(b || '')));
         const matches = item => item.variants?.some(value => variants.includes(value))
           && (type === 'artists' || clean(item.artist) === clean(group.artist));
         const existing = (saved.groups[type] || []).find(matches);
         const decision = (saved.decisions[type] || []).find(matches);
         const canonical = existing ? existing.canonical
-          : [...group.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+          : [...group.counts].sort((a, b) => b[1] - a[1] || String(a[0] || '').localeCompare(String(b[0] || '')))[0][0];
         const plays = [...group.counts.values()].reduce((total, count) => total + count, 0);
         return { artist: group.artist, variants, canonical, saved: Boolean(existing), status: existing ? 'merged' : decision?.status || 'unselected', counts: Object.fromEntries(group.counts), plays };
       })]));

@@ -194,6 +194,14 @@ export function normalizeScrobbleItems(items, config) {
     } else if (item.album) {
       normalized.album = canonical.album;
     }
+    const original = {
+      artist: item.artist?.['#text'] || item.artist?.name || item.artist || '',
+      track: item.name || '',
+      album: item.album?.['#text'] || item.album?.name || item.album || '',
+    };
+    if (original.artist !== canonical.artist || original.track !== canonical.track || original.album !== canonical.album) {
+      normalized.normalization = { original };
+    }
     return [normalized];
   });
 }
