@@ -218,9 +218,10 @@
     editor.append(albumDetails);
     setTimeout(async () => {
       const isCurrent = () => albumDetails.isConnected && selectedTrack?.credit === credit;
-      const relatedAlbums = await albumsForTrackCredit(credit, isCurrent, (done, total) => {
-        if (isCurrent()) albumSummary.textContent = `Albums containing this contributor credit: checking ${done.toLocaleString()} of ${total.toLocaleString()} scrobbles…`;
-      });
+      const relatedAlbums = await AppTiming.time('Credits page: find albums containing track credit', () =>
+        albumsForTrackCredit(credit, isCurrent, (done, total) => {
+          if (isCurrent()) albumSummary.textContent = `Albums containing this contributor credit: checking ${done.toLocaleString()} of ${total.toLocaleString()} scrobbles…`;
+        }));
       if (!isCurrent()) return;
       albumSummary.textContent = `Albums containing this contributor credit: ${relatedAlbums.length}`;
       if (!relatedAlbums.length) return;
@@ -345,8 +346,12 @@
     const editor = $('albumEditor'); editor.replaceChildren();
     const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count} scrobbles · ${item.titles.size} tracks · Album rule matches this album under “${artist}”. ${item.identifiers.size ? `Album MBID(s): ${[...item.identifiers].join(', ')}. ` : 'No album MBID is present in these scrobbles. '}Track guests do not need to be added as album artists.`; editor.append(p);
     const titles = document.createElement('p'); titles.textContent = 'Observed tracks and track credits: '; titles.append(document.createTextNode([...item.titles.keys()].slice(0, 15).join(' · ') + (item.titles.size > 15 ? ' …' : ''))); editor.append(titles);
-    const relatedAlbums = albumsForAlbumCredit(item, item);
-    appendRelated(editor, 'Other albums with this credited artist', relatedAlbums, related => `${related.album} · ${related.artist} · ${related.count} plays · ${related.titles.size} tracks`);
+    void AppTiming.time('Credits page: find albums containing album artists', async () => albumsForAlbumCredit(item, item))
+      .then(relatedAlbums => {
+        if (editor.isConnected && selectedAlbum?.artist === artist && selectedAlbum?.album === album) {
+          appendRelated(editor, 'Other albums with this credited artist', relatedAlbums, related => `${related.album} · ${related.artist} · ${related.count} plays · ${related.titles.size} tracks`);
+        }
+      });
     const primaryLabel = document.createElement('label'); primaryLabel.textContent = 'Primary artist(s), one per line'; editor.append(primaryLabel);
     const primary = document.createElement('textarea'); primary.value = (rule?.primaryArtists || suggestedPrimary).join('\n'); editor.append(primary);
     const featuredLabel = document.createElement('label'); featuredLabel.textContent = 'Additional featured artist(s), one per line'; editor.append(featuredLabel);
