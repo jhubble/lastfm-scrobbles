@@ -1,21 +1,132 @@
 (() => {
   const username = new URLSearchParams(location.search).get('username') || '';
-  document.getElementById('back').href = `analysis.html?username=${encodeURIComponent(username)}`;
-  const textarea = document.getElementById('rules');
-  const status = document.getElementById('status');
-  let data;
-  const show = () => { textarea.value = JSON.stringify(data.credits, null, 2); };
-  fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`).then(async response => {
-    const body = await response.json(); if (!response.ok) throw new Error(body.error || 'Could not load credits.');
-    data = body.variants; data.credits ||= { artists: [], tracks: [], albums: [] }; show(); status.textContent = 'Loaded.';
-  }).catch(error => { status.textContent = error.message; });
-  document.getElementById('save').addEventListener('click', async () => {
-    try {
-      const credits = JSON.parse(textarea.value);
-      if (!credits || !['artists', 'tracks', 'albums'].every(key => Array.isArray(credits[key]))) throw new Error('Provide artists, tracks, and albums arrays.');
-      const response = await fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, credits }) });
-      const body = await response.json(); if (!response.ok) throw new Error(body.error || 'Could not save credits.');
-      data = body.variants; show(); status.textContent = 'Saved. Reload Listening Analysis to apply the edits.';
-    } catch (error) { status.textContent = error.message; }
+  const $ = id => document.getElementById(id);
+  $('back').href = `analysis.html?username=${encodeURIComponent(username)}`;
+  const text = value => typeof value === 'string' ? value : String(value?.['#text'] || value?.name || '');
+  const key = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
+  let saved, credits, tracks = [], trackItems = [], albumItems = [], selectedTrack = null, selectedAlbum = null;
+  const marker = /\s+(?:feat(?:uring)?\.?|ft\.?|with|x|&|\+)\s+/iu;
+  const suggestedSplit = credit => String(credit).split(marker).map(part => part.trim()).filter(Boolean);
+  const report = message => { $('status').textContent = message; };
+  async function save() {
+    const response = await fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...saved, credits }) });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || 'Could not save credits.');
+    saved = body.variants; credits = saved.credits; refreshLists();
+  }
+  function observed() {
+    const creditCounts = new Map(), albumMap = new Map();
+    for (const track of tracks) {
+      const artist = text(track.artist) || 'Unknown artist', album = text(track.album), title = text(track.name) || 'Unknown track';
+      const credit = creditCounts.get(key(artist)) || { credit: artist, count: 0, examples: new Map() };
+      credit.count++; credit.examples.set(title, (credit.examples.get(title) || 0) + 1); creditCounts.set(key(artist), credit);
+      if (!album) continue;
+      const albumKey = `${key(artist)}\u0000${key(album)}`;
+      const entry = albumMap.get(albumKey) || { artist, album, count: 0, titles: new Map(), artists: new Map(), artistTracks: new Map() };
+      entry.count++; entry.titles.set(title, (entry.titles.get(title) || 0) + 1);
+      const artistTitles = entry.artistTracks.get(artist) || new Set(); artistTitles.add(title); entry.artistTracks.set(artist, artistTitles);
+      entry.artists.set(artist, artistTitles.size); albumMap.set(albumKey, entry);
+    }
+    trackItems = [...creditCounts.values()].sort((a, b) => b.count - a.count || a.credit.localeCompare(b.credit));
+    albumItems = [...albumMap.values()].sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
+  }
+  function refreshLists() {
+    observed();
+    renderTrackList(); renderAlbumList();
+    if (selectedTrack) renderTrackEditor(selectedTrack.credit);
+    if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
+    $('identityRules').value = JSON.stringify(credits.artists, null, 2);
+  }
+  function renderTrackList() {
+    const query = key($('trackSearch').value);
+    const root = $('trackItems'); root.replaceChildren();
+    const items = trackItems.filter(item => !query || key(item.credit).includes(query));
+    if (!items.length) { root.innerHTML = '<div class="empty">No matching credits.</div>'; return; }
+    for (const item of items) {
+      const rule = credits.tracks.find(value => key(value.credit) === key(item.credit));
+      const split = rule?.artists || suggestedSplit(item.credit);
+      const button = document.createElement('button'); button.className = `item${selectedTrack?.credit === item.credit ? ' active' : ''}`;
+      button.innerHTML = '';
+      button.append(document.createTextNode(item.credit));
+      const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
+      button.append(detail); button.addEventListener('click', () => { selectedTrack = item; renderTrackList(); renderTrackEditor(item.credit); }); root.append(button);
+    }
+  }
+  function renderTrackEditor(credit) {
+    const item = trackItems.find(value => value.credit === credit); if (!item) return;
+    const ruleIndex = credits.tracks.findIndex(value => key(value.credit) === key(credit));
+    const rule = ruleIndex >= 0 ? credits.tracks[ruleIndex] : null;
+    const contributors = rule?.artists || suggestedSplit(credit);
+    const editor = $('trackEditor'); editor.replaceChildren();
+    const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count.toLocaleString()} scrobbles use this exact artist credit. The rule applies to all of them.`; editor.append(p);
+    const list = document.createElement('p'); list.textContent = 'Tracks using this credit: '; list.append(document.createTextNode([...item.examples.keys()].slice(0, 12).join(' · ') + (item.examples.size > 12 ? ' …' : ''))); editor.append(list);
+    const label = document.createElement('label'); label.textContent = 'Contributor names, one per line'; editor.append(label);
+    const input = document.createElement('textarea'); input.value = contributors.join('\n'); editor.append(input);
+    const saveButton = document.createElement('button'); saveButton.textContent = rule ? 'Update split rule' : 'Save suggested split';
+    saveButton.addEventListener('click', async () => {
+      const names = input.value.split('\n').map(value => value.trim()).filter(Boolean);
+      if (!names.length) { report('Enter at least one artist.'); return; }
+      if (ruleIndex >= 0) credits.tracks[ruleIndex] = { ...credits.tracks[ruleIndex], credit, artists: names };
+      else credits.tracks.push({ credit, artists: names });
+      try { await save(); report(`Saved rule for “${credit}”.`); } catch (error) { report(error.message); }
+    }); editor.append(saveButton);
+    if (rule) { const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = 'Remove rule (use suggestion)'; remove.addEventListener('click', async () => { credits.tracks.splice(ruleIndex, 1); try { await save(); report('Removed custom split rule.'); } catch (error) { report(error.message); } }); editor.append(remove); }
+  }
+  function renderAlbumList() {
+    const query = key($('albumSearch').value); const root = $('albumItems'); root.replaceChildren();
+    const items = albumItems.filter(item => !query || key(`${item.artist} ${item.album}`).includes(query));
+    if (!items.length) { root.innerHTML = '<div class="empty">No matching albums.</div>'; return; }
+    for (const item of items) {
+      const rule = credits.albums.find(value => key(value.album) === key(item.album) && (!value.artist || key(value.artist) === key(item.artist)));
+      const artists = [...item.artists].sort((a, b) => b[1] - a[1]);
+      const suggested = artists.length > 1 ? `${artists[0][0]} (primary?) · ${artists.slice(1).map(([name]) => name).join(', ')}` : artists[0]?.[0] || item.artist;
+      const button = document.createElement('button'); button.className = `item${selectedAlbum?.artist === item.artist && selectedAlbum?.album === item.album ? ' active' : ''}`;
+      button.append(document.createTextNode(item.album)); const detail = document.createElement('small');
+      detail.textContent = `${item.artist} · ${item.count} plays · ${rule ? 'custom album credit' : `suggestion by distinct track count: ${suggested}`}`; button.append(detail);
+      button.addEventListener('click', () => { selectedAlbum = item; renderAlbumList(); renderAlbumEditor(item.artist, item.album); }); root.append(button);
+    }
+  }
+  function renderAlbumEditor(artist, album) {
+    const item = albumItems.find(value => value.artist === artist && value.album === album); if (!item) return;
+    let index = credits.albums.findIndex(value => key(value.album) === key(album) && (!value.artist || key(value.artist) === key(artist)));
+    const rule = index >= 0 ? credits.albums[index] : null;
+    const ranked = [...item.artists].sort((a, b) => b[1] - a[1]);
+    const suggestedPrimary = ranked.length > 1 && ranked[0][1] > ranked[1][1] ? [ranked[0][0]] : ranked.map(([name]) => name);
+    const editor = $('albumEditor'); editor.replaceChildren();
+    const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count} scrobbles · ${item.titles.size} tracks · Album rule matches this album under “${artist}”. Track guests do not need to be added as album artists.`; editor.append(p);
+    const titles = document.createElement('p'); titles.textContent = 'Observed tracks and track credits: '; titles.append(document.createTextNode([...item.titles.keys()].slice(0, 15).join(' · ') + (item.titles.size > 15 ? ' …' : ''))); editor.append(titles);
+    const primaryLabel = document.createElement('label'); primaryLabel.textContent = 'Primary artist(s), one per line'; editor.append(primaryLabel);
+    const primary = document.createElement('textarea'); primary.value = (rule?.primaryArtists || suggestedPrimary).join('\n'); editor.append(primary);
+    const featuredLabel = document.createElement('label'); featuredLabel.textContent = 'Additional featured artist(s), one per line'; editor.append(featuredLabel);
+    const featured = document.createElement('textarea'); featured.value = (rule?.featuredArtists || []).join('\n'); editor.append(featured);
+    const compWrap = document.createElement('label'); const comp = document.createElement('input'); comp.type = 'checkbox'; comp.style.width = 'auto'; comp.checked = Boolean(rule?.compilation); compWrap.append(comp, document.createTextNode(' This is a compilation (show Various Artists as album artist)')); editor.append(compWrap);
+    const saveButton = document.createElement('button'); saveButton.textContent = rule ? 'Update album credit' : 'Save album credit';
+    saveButton.addEventListener('click', async () => {
+      const primaryArtists = primary.value.split('\n').map(value => value.trim()).filter(Boolean);
+      if (!comp.checked && !primaryArtists.length) { report('Enter a primary artist or mark this as a compilation.'); return; }
+      const next = { artist, album, primaryArtists, featuredArtists: featured.value.split('\n').map(value => value.trim()).filter(Boolean), ...(comp.checked ? { compilation: true } : {}) };
+      if (index >= 0) credits.albums[index] = next; else credits.albums.push(next);
+      try { await save(); report(`Saved album credit for “${album}”.`); } catch (error) { report(error.message); }
+    }); editor.append(saveButton);
+    if (rule) { const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = 'Remove album rule'; remove.addEventListener('click', async () => { credits.albums.splice(index, 1); try { await save(); report('Removed album credit rule.'); } catch (error) { report(error.message); } }); editor.append(remove); }
+  }
+  $('trackSearch').addEventListener('input', renderTrackList); $('albumSearch').addEventListener('input', renderAlbumList);
+  $('saveIdentities').addEventListener('click', async () => {
+    try { const identities = JSON.parse($('identityRules').value); if (!Array.isArray(identities)) throw new Error('Artist identity rules must be an array.'); credits.artists = identities; await save(); report('Saved artist identity rules.'); }
+    catch (error) { report(error.message); }
   });
+  (async () => {
+    if (!username) throw new Error('No username was provided. Return to the dashboard and load a user first.');
+    const [variantResponse, scrobbleResponse] = await Promise.all([
+      fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`), fetch(`/api/scrobbles/${encodeURIComponent(username)}`),
+    ]);
+    const variantBody = await variantResponse.json(), scrobbleBody = await scrobbleResponse.json();
+    if (!variantResponse.ok) throw new Error(variantBody.error || 'Could not load saved credit rules.');
+    if (!scrobbleResponse.ok) throw new Error(scrobbleBody.error || 'Could not load scrobbles.');
+    saved = variantBody.variants; saved.groups ||= { artists: [], albums: [], tracks: [] }; saved.decisions ||= { artists: [], albums: [], tracks: [] };
+    credits = saved.credits || { artists: [], tracks: [], albums: [] };
+    for (const type of ['artists', 'tracks', 'albums']) credits[type] ||= [];
+    tracks = Array.isArray(scrobbleBody.scrobbles) ? scrobbleBody.scrobbles : [];
+    refreshLists(); report(`${tracks.length.toLocaleString()} scrobbles loaded. Select an item to review suggestions and matching items.`);
+  })().catch(error => report(error.message));
 })();
