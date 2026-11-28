@@ -18,11 +18,15 @@
     const creditCounts = new Map(), albumMap = new Map();
     for (const track of tracks) {
       const artist = text(track.artist) || 'Unknown artist', album = text(track.album), title = text(track.name) || 'Unknown track';
-      const credit = creditCounts.get(key(artist)) || { credit: artist, count: 0, examples: new Map() };
+      const credit = creditCounts.get(key(artist)) || { credit: artist, count: 0, examples: new Map(), identifiers: new Set() };
+      const artistMbid = typeof track.artist === 'object' ? track.artist?.mbid : null;
+      if (artistMbid) credit.identifiers.add(artistMbid);
       credit.count++; credit.examples.set(title, (credit.examples.get(title) || 0) + 1); creditCounts.set(key(artist), credit);
       if (!album) continue;
       const albumKey = `${key(artist)}\u0000${key(album)}`;
-      const entry = albumMap.get(albumKey) || { artist, album, count: 0, titles: new Map(), artists: new Map(), artistTracks: new Map() };
+      const entry = albumMap.get(albumKey) || { artist, album, count: 0, titles: new Map(), artists: new Map(), artistTracks: new Map(), identifiers: new Set() };
+      const albumMbid = typeof track.album === 'object' ? track.album?.mbid : null;
+      if (albumMbid) entry.identifiers.add(albumMbid);
       entry.count++; entry.titles.set(title, (entry.titles.get(title) || 0) + 1);
       const artistTitles = entry.artistTracks.get(artist) || new Set(); artistTitles.add(title); entry.artistTracks.set(artist, artistTitles);
       entry.artists.set(artist, artistTitles.size); albumMap.set(albumKey, entry);
@@ -40,7 +44,14 @@
   function renderTrackList() {
     const query = key($('trackSearch').value);
     const root = $('trackItems'); root.replaceChildren();
-    const items = trackItems.filter(item => !query || key(item.credit).includes(query));
+    const mode = $('trackFilter').value;
+    const items = trackItems.filter(item => {
+      const hasRule = credits.tracks.some(rule => key(rule.credit) === key(item.credit));
+      const hasSuggestion = suggestedSplit(item.credit).length > 1;
+      const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
+        || (mode === 'suggestion' && hasSuggestion) || (mode === 'identified' && (item.identifiers.size > 0 || hasRule));
+      return matchesMode && (!query || key(item.credit).includes(query));
+    });
     if (!items.length) { root.innerHTML = '<div class="empty">No matching credits.</div>'; return; }
     for (const item of items) {
       const rule = credits.tracks.find(value => key(value.credit) === key(item.credit));
@@ -48,7 +59,7 @@
       const button = document.createElement('button'); button.className = `item${selectedTrack?.credit === item.credit ? ' active' : ''}`;
       button.innerHTML = '';
       button.append(document.createTextNode(item.credit));
-      const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
+      const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${item.identifiers.size ? `${item.identifiers.size} artist MBID(s) · ` : ''}${rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
       button.append(detail); button.addEventListener('click', () => { selectedTrack = item; renderTrackList(); renderTrackEditor(item.credit); }); root.append(button);
     }
   }
@@ -58,7 +69,7 @@
     const rule = ruleIndex >= 0 ? credits.tracks[ruleIndex] : null;
     const contributors = rule?.artists || suggestedSplit(credit);
     const editor = $('trackEditor'); editor.replaceChildren();
-    const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count.toLocaleString()} scrobbles use this exact artist credit. The rule applies to all of them.`; editor.append(p);
+    const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count.toLocaleString()} scrobbles use this exact artist credit. The rule applies to all of them.${item.identifiers.size ? ` Artist MBID(s): ${[...item.identifiers].join(', ')}` : ' No artist MBID is present in these scrobbles.'}`; editor.append(p);
     const list = document.createElement('p'); list.textContent = 'Tracks using this credit: '; list.append(document.createTextNode([...item.examples.keys()].slice(0, 12).join(' · ') + (item.examples.size > 12 ? ' …' : ''))); editor.append(list);
     const label = document.createElement('label'); label.textContent = 'Contributor names, one per line'; editor.append(label);
     const input = document.createElement('textarea'); input.value = contributors.join('\n'); editor.append(input);
@@ -74,7 +85,13 @@
   }
   function renderAlbumList() {
     const query = key($('albumSearch').value); const root = $('albumItems'); root.replaceChildren();
-    const items = albumItems.filter(item => !query || key(`${item.artist} ${item.album}`).includes(query));
+    const mode = $('albumFilter').value;
+    const items = albumItems.filter(item => {
+      const hasRule = credits.albums.some(rule => key(rule.album) === key(item.album) && (!rule.artist || key(rule.artist) === key(item.artist)));
+      const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
+        || (mode === 'suggestion' && item.artists.size > 1) || (mode === 'identified' && (item.identifiers.size > 0 || hasRule));
+      return matchesMode && (!query || key(`${item.artist} ${item.album}`).includes(query));
+    });
     if (!items.length) { root.innerHTML = '<div class="empty">No matching albums.</div>'; return; }
     for (const item of items) {
       const rule = credits.albums.find(value => key(value.album) === key(item.album) && (!value.artist || key(value.artist) === key(item.artist)));
@@ -82,7 +99,7 @@
       const suggested = artists.length > 1 ? `${artists[0][0]} (primary?) · ${artists.slice(1).map(([name]) => name).join(', ')}` : artists[0]?.[0] || item.artist;
       const button = document.createElement('button'); button.className = `item${selectedAlbum?.artist === item.artist && selectedAlbum?.album === item.album ? ' active' : ''}`;
       button.append(document.createTextNode(item.album)); const detail = document.createElement('small');
-      detail.textContent = `${item.artist} · ${item.count} plays · ${rule ? 'custom album credit' : `suggestion by distinct track count: ${suggested}`}`; button.append(detail);
+      detail.textContent = `${item.artist} · ${item.count} plays · ${item.identifiers.size ? `${item.identifiers.size} album MBID(s) · ` : ''}${rule ? 'custom album credit' : `suggestion by distinct track count: ${suggested}`}`; button.append(detail);
       button.addEventListener('click', () => { selectedAlbum = item; renderAlbumList(); renderAlbumEditor(item.artist, item.album); }); root.append(button);
     }
   }
@@ -93,7 +110,7 @@
     const ranked = [...item.artists].sort((a, b) => b[1] - a[1]);
     const suggestedPrimary = ranked.length > 1 && ranked[0][1] > ranked[1][1] ? [ranked[0][0]] : ranked.map(([name]) => name);
     const editor = $('albumEditor'); editor.replaceChildren();
-    const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count} scrobbles · ${item.titles.size} tracks · Album rule matches this album under “${artist}”. Track guests do not need to be added as album artists.`; editor.append(p);
+    const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count} scrobbles · ${item.titles.size} tracks · Album rule matches this album under “${artist}”. ${item.identifiers.size ? `Album MBID(s): ${[...item.identifiers].join(', ')}. ` : 'No album MBID is present in these scrobbles. '}Track guests do not need to be added as album artists.`; editor.append(p);
     const titles = document.createElement('p'); titles.textContent = 'Observed tracks and track credits: '; titles.append(document.createTextNode([...item.titles.keys()].slice(0, 15).join(' · ') + (item.titles.size > 15 ? ' …' : ''))); editor.append(titles);
     const primaryLabel = document.createElement('label'); primaryLabel.textContent = 'Primary artist(s), one per line'; editor.append(primaryLabel);
     const primary = document.createElement('textarea'); primary.value = (rule?.primaryArtists || suggestedPrimary).join('\n'); editor.append(primary);
@@ -111,6 +128,7 @@
     if (rule) { const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = 'Remove album rule'; remove.addEventListener('click', async () => { credits.albums.splice(index, 1); try { await save(); report('Removed album credit rule.'); } catch (error) { report(error.message); } }); editor.append(remove); }
   }
   $('trackSearch').addEventListener('input', renderTrackList); $('albumSearch').addEventListener('input', renderAlbumList);
+  $('trackFilter').addEventListener('change', renderTrackList); $('albumFilter').addEventListener('change', renderAlbumList);
   $('saveIdentities').addEventListener('click', async () => {
     try { const identities = JSON.parse($('identityRules').value); if (!Array.isArray(identities)) throw new Error('Artist identity rules must be an array.'); credits.artists = identities; await save(); report('Saved artist identity rules.'); }
     catch (error) { report(error.message); }
