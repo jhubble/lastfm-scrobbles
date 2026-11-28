@@ -5,6 +5,26 @@
   const text = value => typeof value === 'string' ? value : String(value?.['#text'] || value?.name || '');
   const key = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
   let saved, credits, tracks = [], trackItems = [], albumItems = [], selectedTrack = null, selectedAlbum = null;
+  const artistTreatment = name => {
+    const raw = window.ScrobbleVariants.rawKey(name);
+    const separate = (saved?.decisions?.artists || []).some(decision => decision.status === 'separate'
+      && (decision.variants || []).some(value => window.ScrobbleVariants.rawKey(value) === raw));
+    if (separate) return 'kept separate';
+    const mapped = (saved?.groups?.artists || []).some(group => [group.canonical, ...(group.variants || [])]
+      .some(value => window.ScrobbleVariants.rawKey(value) === raw));
+    const identityMapped = (credits?.artists || []).some(rule => [rule.canonical, ...(rule.variants || [])]
+      .some(value => window.ScrobbleVariants.rawKey(value) === raw));
+    return mapped || identityMapped ? 'mapped group' : '';
+  };
+  const appendArtistBadge = (button, names) => {
+    const statuses = [...new Set(names.map(name => artistTreatment(name)).filter(Boolean))];
+    for (const status of statuses) {
+      const badge = document.createElement('span');
+      badge.className = `identity-badge ${status === 'kept separate' ? 'identity-badge-separate' : 'identity-badge-grouped'}`;
+      badge.textContent = status === 'kept separate' ? 'Kept separate' : 'Mapped group';
+      button.append(badge);
+    }
+  };
   const showUnmapped = () => $('showUnmapped').checked;
   const visibleTrackItems = () => {
     if (showUnmapped()) return trackItems;
@@ -179,6 +199,8 @@
       const button = document.createElement('button'); button.className = `item${selectedTrack?.credit === item.credit ? ' active' : ''}`;
       button.innerHTML = '';
       button.append(document.createTextNode(item.displayCredit || item.credit));
+      const names = rule?.artists || suggestedSplit(item.credit);
+      appendArtistBadge(button, rule?.notCollaboration ? [item.credit] : names);
       const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${item.identifiers.size ? `${item.identifiers.size} artist MBID(s) · ` : ''}${rule?.notCollaboration ? 'override: single artist' : rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
       button.append(detail); button.addEventListener('click', () => { selectedTrack = item; renderTrackList(); renderTrackEditor(item.credit); }); root.append(button);
     }
@@ -306,6 +328,7 @@
         || (selectedAlbum?.artist === item.artist && selectedAlbum?.album === item.album);
       const button = document.createElement('button'); button.className = `item${isSelected ? ' active' : ''}`;
       button.append(document.createTextNode(item.album)); const detail = document.createElement('small');
+      appendArtistBadge(button, [item.artist, ...(item.artists?.keys?.() || [])]);
       detail.textContent = `${item.artist} · ${item.count} plays · ${item.identifiers.size ? `${item.identifiers.size} album MBID(s) · ` : ''}${rule ? 'custom album credit' : `suggestion by distinct track count: ${suggested}`}`; button.append(detail);
       button.addEventListener('click', () => {
         const selected = item.aliases?.[0] || item;
