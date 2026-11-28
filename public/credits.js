@@ -5,6 +5,7 @@
   const text = value => typeof value === 'string' ? value : String(value?.['#text'] || value?.name || '');
   const key = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
   let saved, credits, tracks = [], trackItems = [], albumItems = [], selectedTrack = null, selectedAlbum = null;
+  let suggestedArtistMappingKeys = new Set();
   const artistTreatment = name => {
     const raw = window.ScrobbleVariants.rawKey(name);
     const separate = (saved?.decisions?.artists || []).some(decision => decision.status === 'separate'
@@ -16,14 +17,18 @@
       .some(value => window.ScrobbleVariants.rawKey(value) === raw));
     return mapped || identityMapped ? 'mapped group' : '';
   };
-  const appendArtistBadge = (button, names) => {
-    const statuses = [...new Set(names.map(name => artistTreatment(name)).filter(Boolean))];
+  const appendArtistBadge = (button, names, extraStatuses = []) => {
+    const statuses = [...new Set([...names.map(name => artistTreatment(name)).filter(Boolean), ...extraStatuses])];
     for (const status of statuses) {
       const badge = document.createElement('span');
-      badge.className = `identity-badge ${status === 'kept separate' ? 'identity-badge-separate' : 'identity-badge-grouped'}`;
-      badge.textContent = status === 'kept separate' ? 'Kept separate' : 'Mapped group';
+      const statusClass = status === 'kept separate' ? 'separate' : status === 'single artist' ? 'single' : 'grouped';
+      badge.className = `identity-badge identity-badge-${statusClass}`;
+      badge.textContent = status === 'kept separate' ? 'Kept separate' : status === 'single artist' ? 'Single artist' : 'Mapped group';
       button.append(badge);
     }
+    if (statuses.includes('mapped group')) button.classList.add('item-mapped-group');
+    if (statuses.includes('kept separate')) button.classList.add('item-kept-separate');
+    if (statuses.includes('single artist')) button.classList.add('item-single-artist');
   };
   const showUnmapped = () => $('showUnmapped').checked;
   const visibleTrackItems = () => {
@@ -61,6 +66,12 @@
     }
     return [...groups.values()].sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
   };
+  const hasSuggestedArtistMapping = names => names.some(name => suggestedArtistMappingKeys.has(window.ScrobbleVariants.rawKey(name)));
+  const refreshSuggestedArtistMappings = () => {
+    suggestedArtistMappingKeys = new Set(window.ScrobbleVariants.detect(tracks).artists
+      .filter(candidate => candidate.status === 'unselected')
+      .flatMap(candidate => candidate.variants.map(value => window.ScrobbleVariants.rawKey(value))));
+  };
   const suggestedSplit = credit => {
     const value = String(credit || '');
     const separator = value.includes('&')
@@ -76,6 +87,7 @@
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || 'Could not save credits.');
     saved = body.variants; credits = saved.credits;
+    refreshSuggestedArtistMappings();
     renderTrackList(); renderAlbumList();
     if (selectedTrack) renderTrackEditor(selectedTrack.credit);
     if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
@@ -95,6 +107,7 @@
     decisions.artists = decisions.artists.filter(group => ![...(group.variants || [])].some(value => merged.some(name => norm(name) === norm(value))));
     const result = await window.ScrobbleVariants.save(username, groups, decisions);
     saved.groups = result.groups; saved.decisions = result.decisions; credits = result.credits || credits;
+    refreshSuggestedArtistMappings();
     renderTrackList(); renderAlbumList();
     if (selectedTrack) renderTrackEditor(selectedTrack.credit);
     if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
@@ -174,6 +187,7 @@
   }
   function refreshLists() {
     observed();
+    refreshSuggestedArtistMappings();
     renderTrackList(); renderAlbumList();
     if (selectedTrack) renderTrackEditor(selectedTrack.credit);
     if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
@@ -186,8 +200,10 @@
     const items = visibleTrackItems().filter(item => {
       const aliases = item.aliases || [item.credit];
       const hasRule = credits.tracks.some(rule => aliases.some(alias => key(rule.credit) === key(alias)));
+      const hasMappingSuggestion = hasSuggestedArtistMapping(aliases);
       const hasSuggestion = suggestedSplit(item.credit).length > 1;
       const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
+        || (mode === 'mapping-suggestion' && hasMappingSuggestion)
         || (mode === 'suggestion' && hasSuggestion) || (mode === 'override' && Boolean(credits.tracks.find(rule => key(rule.credit) === key(item.credit))?.notCollaboration))
         || (mode === 'collab-rule' && (hasSuggestion || hasRule));
       return matchesMode && (!query || key(item.displayCredit || item.credit).includes(query));
@@ -200,7 +216,7 @@
       button.innerHTML = '';
       button.append(document.createTextNode(item.displayCredit || item.credit));
       const names = rule?.artists || suggestedSplit(item.credit);
-      appendArtistBadge(button, rule?.notCollaboration ? [item.credit] : names);
+      appendArtistBadge(button, rule?.notCollaboration ? [item.credit] : names, rule?.notCollaboration ? ['single artist'] : []);
       const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${item.identifiers.size ? `${item.identifiers.size} artist MBID(s) · ` : ''}${rule?.notCollaboration ? 'override: single artist' : rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
       button.append(detail); button.addEventListener('click', () => { selectedTrack = item; renderTrackList(); renderTrackEditor(item.credit); }); root.append(button);
     }
@@ -315,8 +331,10 @@
     const mode = $('albumFilter').value;
     const items = visibleAlbumItems().filter(item => {
       const hasRule = credits.albums.some(rule => key(rule.album) === key(item.album) && (!rule.artist || key(rule.artist) === key(item.artist)));
+      const hasMappingSuggestion = hasSuggestedArtistMapping((item.aliases || [item]).map(alias => typeof alias === 'string' ? alias : alias.artist));
       const hasSuggestion = item.artists.size > 1;
       const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
+        || (mode === 'mapping-suggestion' && hasMappingSuggestion)
         || (mode === 'suggestion' && hasSuggestion) || (mode === 'override' && hasRule) || (mode === 'collab-rule' && (hasSuggestion || hasRule));
       return matchesMode && (!query || key(`${item.artist} ${item.album}`).includes(query));
     });
