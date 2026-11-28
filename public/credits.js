@@ -14,6 +14,22 @@
     if (!response.ok) throw new Error(body.error || 'Could not save credits.');
     saved = body.variants; credits = saved.credits; refreshLists();
   }
+  async function saveArtistMapping(observedName, canonicalName) {
+    const canonical = canonicalName.trim();
+    if (!canonical) throw new Error('Enter a canonical artist name.');
+    const groups = structuredClone(saved.groups);
+    const decisions = structuredClone(saved.decisions);
+    const norm = value => window.ScrobbleVariants.rawKey(value);
+    const matches = group => [group.canonical, ...(group.variants || [])].some(value => norm(value) === norm(observedName) || norm(value) === norm(canonical));
+    const related = groups.artists.filter(matches);
+    const merged = [...new Set([observedName, canonical, ...related.flatMap(group => [group.canonical, ...(group.variants || [])])])];
+    groups.artists = groups.artists.filter(group => !matches(group));
+    groups.artists.push({ canonical, variants: merged.filter(value => norm(value) !== norm(canonical)) });
+    decisions.artists = decisions.artists.filter(group => ![...(group.variants || [])].some(value => merged.some(name => norm(name) === norm(value))));
+    const result = await window.ScrobbleVariants.save(username, groups, decisions);
+    saved.groups = result.groups; saved.decisions = result.decisions; credits = result.credits || credits;
+    refreshLists();
+  }
   function observed() {
     const creditCounts = new Map(), albumMap = new Map();
     for (const track of tracks) {
@@ -74,6 +90,37 @@
     const list = document.createElement('p'); list.textContent = 'Tracks using this credit: '; list.append(document.createTextNode([...item.examples.keys()].slice(0, 12).join(' · ') + (item.examples.size > 12 ? ' …' : ''))); editor.append(list);
     const label = document.createElement('label'); label.textContent = 'Contributor names, one per line'; editor.append(label);
     const input = document.createElement('textarea'); input.value = contributors.join('\n'); editor.append(input);
+    const mappingHeading = document.createElement('h3'); mappingHeading.textContent = 'Map contributor names and set artist category'; editor.append(mappingHeading);
+    for (const contributor of contributors) {
+      const block = document.createElement('div'); block.className = 'card';
+      const observedName = contributor;
+      const resolvedName = window.ScrobbleVariants.resolveArtist(observedName);
+      const mappingLabel = document.createElement('label'); mappingLabel.textContent = `Observed artist name: ${observedName}`; block.append(mappingLabel);
+      const knownVariants = window.ScrobbleVariants.variantsFor('artists', '', observedName);
+      const variantSummary = document.createElement('p'); variantSummary.className = 'muted';
+      variantSummary.textContent = knownVariants.length > 1 ? `Already mapped spellings: ${knownVariants.join(' · ')}` : 'No other spellings are currently mapped to this artist.';
+      block.append(variantSummary);
+      const canonicalInput = document.createElement('input'); canonicalInput.type = 'text'; canonicalInput.value = resolvedName; block.append(canonicalInput);
+      const mapButton = document.createElement('button'); mapButton.className = 'secondary'; mapButton.textContent = 'Map this spelling to canonical name';
+      mapButton.addEventListener('click', async () => {
+        try { await saveArtistMapping(observedName, canonicalInput.value); report(`Mapped “${observedName}” to “${canonicalInput.value.trim()}”.`); }
+        catch (error) { report(error.message); }
+      }); block.append(mapButton);
+      const categoryLabel = document.createElement('label'); categoryLabel.textContent = `Listening category for ${resolvedName}`; block.append(categoryLabel);
+      const category = document.createElement('select');
+      const override = window.ScrobbleCategories.entityOverride('artist', '', resolvedName);
+      for (const [value, label] of [['auto', 'Automatic'], ['music', 'Music'], ['audiobook', 'Audiobook'], ['both', 'Both']]) {
+        const option = document.createElement('option'); option.value = value; option.textContent = value; option.selected = (override || 'auto') === value; category.append(option);
+      }
+      category.addEventListener('change', async () => {
+        category.disabled = true;
+        try {
+          await window.ScrobbleCategories.setCategory(username, { type: 'artist', artist: '', name: resolvedName }, category.value, tracks);
+          report(`Saved ${category.value} category for “${resolvedName}”.`);
+        } catch (error) { report(error.message); category.value = override || 'auto'; }
+        category.disabled = false;
+      }); block.append(category); editor.append(block);
+    }
     const saveButton = document.createElement('button'); saveButton.textContent = rule ? 'Update split rule' : 'Save suggested split';
     saveButton.addEventListener('click', async () => {
       const names = input.value.split('\n').map(value => value.trim()).filter(Boolean);
@@ -164,6 +211,9 @@
     credits = saved.credits || { artists: [], tracks: [], albums: [] };
     for (const type of ['artists', 'tracks', 'albums']) credits[type] ||= [];
     tracks = Array.isArray(scrobbleBody.scrobbles) ? scrobbleBody.scrobbles : [];
+    await window.ScrobbleVariants.load(username);
+    await window.ScrobbleCategories.load(username);
+    window.ScrobbleCategories.prepare(tracks);
     refreshLists(); report(`${tracks.length.toLocaleString()} scrobbles loaded. Select an item to review suggestions and matching items.`);
   })().catch(error => report(error.message));
 })();
