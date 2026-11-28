@@ -293,10 +293,10 @@ async function loadVariants(username) {
   try {
     const parsed = JSON.parse(await fs.readFile(getVariantFilePath(username), 'utf8'));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? { version: 1, groups: { artists: [], albums: [], tracks: [], ...(parsed.groups || {}) }, decisions: { artists: [], albums: [], tracks: [], ...(parsed.decisions || {}) } }
-      : { version: 1, groups: { artists: [], albums: [], tracks: [] }, decisions: { artists: [], albums: [], tracks: [] } };
+      ? { version: 1, groups: { artists: [], albums: [], tracks: [], ...(parsed.groups || {}) }, decisions: { artists: [], albums: [], tracks: [], ...(parsed.decisions || {}) }, credits: { artists: [], tracks: [], albums: [], ...(parsed.credits || {}) } }
+      : { version: 1, groups: { artists: [], albums: [], tracks: [] }, decisions: { artists: [], albums: [], tracks: [] }, credits: { artists: [], tracks: [], albums: [] } };
   } catch (err) {
-    if (err.code === 'ENOENT') return { version: 1, groups: { artists: [], albums: [], tracks: [] }, decisions: { artists: [], albums: [], tracks: [] } };
+    if (err.code === 'ENOENT') return { version: 1, groups: { artists: [], albums: [], tracks: [] }, decisions: { artists: [], albums: [], tracks: [] }, credits: { artists: [], tracks: [], albums: [] } };
     throw err;
   }
 }
@@ -1050,7 +1050,9 @@ app.put('/api/scrobbles/:username/variants', async (req, res) => {
     return res.status(400).json({ error: 'Artist, album, and track variant decisions are required.' });
   }
   try {
-    const variants = { version: 1, groups, decisions };
+    const credits = req.body?.credits || { artists: [], tracks: [], albums: [] };
+    if (!credits || !['artists', 'tracks', 'albums'].every(key => Array.isArray(credits[key]))) return res.status(400).json({ error: 'Artist, track, and album credit edits must be arrays.' });
+    const variants = { version: 1, groups, decisions, credits };
     await saveVariants(req.params.username, variants);
     return res.json({ username: req.params.username.trim(), variants });
   } catch (err) {

@@ -1,5 +1,5 @@
 (() => {
-  let saved = { version: 1, groups: { artists: [], albums: [], tracks: [] }, decisions: { artists: [], albums: [], tracks: [] } };
+  let saved = { version: 1, groups: { artists: [], albums: [], tracks: [] }, decisions: { artists: [], albums: [], tracks: [] }, credits: { artists: [], tracks: [], albums: [] } };
   let indexes = { artists: new Map(), albums: new Map(), tracks: new Map() };
   const rawKey = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
   const text = value => {
@@ -21,7 +21,9 @@
     : `${clean(resolveArtist(artist))}\u0000${clean(name)}`;
   const resolveArtist = name => {
     const group = findGroup('artists', '', name);
-    return group?.canonical || name;
+    if (group) return group.canonical;
+    const identity = (saved.credits?.artists || []).find(rule => [rule.canonical, ...(rule.variants || [])].some(value => rawKey(value) === rawKey(name)));
+    return identity?.canonical || name;
   };
   const resolveAlbum = (artist, album) => {
     const group = findGroup('albums', artist, album);
@@ -46,6 +48,16 @@
     const group = findGroup(type, artist, name);
     return group ? [...new Set([group.canonical, ...(group.variants || [])])] : [];
   };
+  const splitCredit = credit => {
+    const explicit = (saved.credits?.tracks || []).find(rule => rawKey(rule.credit) === rawKey(credit));
+    const names = explicit?.artists || String(credit || '').split(/\s+(?:feat(?:uring)?\.?|ft\.?|with|x|&|\+)\s+/iu).map(value => value.trim()).filter(Boolean);
+    return [...new Set(names.map(name => resolveArtist(name)))];
+  };
+  const albumCredit = (artist, album) => {
+    const artists = [artist, ...splitCredit(artist)].map(rawKey);
+    return (saved.credits?.albums || []).find(rule => rawKey(rule.album) === rawKey(album)
+      && (!rule.artist || artists.includes(rawKey(rule.artist)))) || null;
+  };
   const load = async username => {
     const response = await fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`);
     const data = await response.json();
@@ -53,6 +65,8 @@
     saved = data.variants || saved;
     saved.groups ||= { artists: [], albums: [], tracks: [] };
     saved.decisions ||= { artists: [], albums: [], tracks: [] };
+    saved.credits ||= { artists: [], tracks: [], albums: [] };
+    for (const type of ['artists', 'tracks', 'albums']) saved.credits[type] ||= [];
     rebuildIndexes();
     return saved;
   };
@@ -62,6 +76,7 @@
       body: JSON.stringify({
         groups: { artists: groups.artists || [], albums: groups.albums || [], tracks: groups.tracks || [] },
         decisions: { artists: decisions.artists || [], albums: decisions.albums || [], tracks: decisions.tracks || [] },
+        credits: saved.credits,
       }),
     });
     const data = await response.json();
@@ -105,5 +120,5 @@
       })]));
   };
   rebuildIndexes();
-  window.ScrobbleVariants = { load, save, detect, resolveArtist, resolveAlbum, resolveTrack, variantsFor, rawKey };
+  window.ScrobbleVariants = { load, save, detect, resolveArtist, resolveAlbum, resolveTrack, variantsFor, splitCredit, albumCredit, rawKey };
 })();

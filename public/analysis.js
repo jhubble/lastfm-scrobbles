@@ -2,6 +2,7 @@ const params = new URLSearchParams(location.search);
 const username = params.get('username') || '';
 // Link back to similarity page (fixed string interpolation)
 document.getElementById('similarityLink').href = `similarity.html?username=${encodeURIComponent(username)}`;
+document.getElementById('creditsLink').href = `credits.html?username=${encodeURIComponent(username)}`;
 let scrobbles = [];
 let visibleScrobbles = [];
 let visibleAutomaticEntityCategories = new Map();
@@ -101,12 +102,16 @@ function keyForDate(date, granularity) {
 function incrementRankingCounts(counts, track, selectedType = 'all') {
   const rawArtist = textOf(track.artist, 'Unknown artist');
   const artist = ScrobbleVariants.resolveArtist(rawArtist);
+  const artistCredits = ScrobbleVariants.splitCredit(rawArtist);
   const title = ScrobbleVariants.resolveTrack(rawArtist, textOf(track.name, 'Unknown track'));
-  const album = ScrobbleVariants.resolveAlbum(rawArtist, textOf(track.album));
+  const rawAlbum = textOf(track.album);
+  const album = ScrobbleVariants.resolveAlbum(rawArtist, rawAlbum);
+  const albumRule = ScrobbleVariants.albumCredit(artist, rawAlbum);
+  const albumArtist = albumRule?.compilation ? 'Various Artists' : (albumRule?.primaryArtists || [artist]).map(name => ScrobbleVariants.resolveArtist(name)).join(' + ');
   const values = [
     ['tracks', `${artist}\u0000${title}`, title, artist],
-    ...(album ? [['albums', `${artist}\u0000${album}`, album, artist]] : []),
-    ['artists', artist, artist, ''],
+    ...(album ? [['albums', `${albumArtist}\u0000${album}`, album, albumArtist]] : []),
+    ...artistCredits.map(name => ['artists', name, name, '']),
   ];
   for (const [type, key, primary, secondary] of values) {
     if (selectedType !== 'all' && type !== selectedType) continue;
@@ -183,7 +188,7 @@ function toggleScrobbleList(button, item, type) {
   const matches = scrobbles.filter(s => {
     const rawArtist = textOf(s.artist, 'Unknown artist');
     const artist = ScrobbleVariants.resolveArtist(rawArtist);
-    if (type === 'artists') return artist === item.name;
+    if (type === 'artists') return ScrobbleVariants.splitCredit(rawArtist).includes(item.name);
     const title = ScrobbleVariants.resolveTrack(rawArtist, textOf(s.name, ''));
     const album = ScrobbleVariants.resolveAlbum(rawArtist, textOf(s.album));
     if (type === 'tracks') return `${artist}\u0000${title}` === `${artist}\u0000${item.name}`;
@@ -238,20 +243,25 @@ async function updateInsights(categoryScopedScrobbles, updateId) {
       const previous = time >= previousStart && time <= previousEnd;
       const rawArtist = textOf(track.artist, 'Unknown artist');
       const artist = ScrobbleVariants.resolveArtist(rawArtist);
+      const artistCredits = ScrobbleVariants.splitCredit(rawArtist);
       const title = ScrobbleVariants.resolveTrack(rawArtist, textOf(track.name, 'Unknown track'));
       const album = ScrobbleVariants.resolveAlbum(rawArtist, textOf(track.album));
+      const albumRule = ScrobbleVariants.albumCredit(artist, textOf(track.album));
+      const albumArtist = albumRule?.compilation ? 'Various Artists' : (albumRule?.primaryArtists || [artist]).map(name => ScrobbleVariants.resolveArtist(name)).join(' + ');
       const values = {
         tracks: [`${artist}\u0000${title}`, artist, title],
-        albums: album ? [`${artist}\u0000${album}`, artist, album] : null,
-        artists: [artist, artist, artist],
+        albums: album ? [`${albumArtist}\u0000${album}`, albumArtist, album] : null,
+        artists: artistCredits.map(name => [name, name, name]),
       };
       for (const type of types) {
-        const entry = values[type];
-        if (!entry) continue;
-        const [key, itemArtist, itemName] = entry;
-        addCount(counts[type].history, key, itemArtist, itemName);
-        if (current) addCount(counts[type].current, key, itemArtist, itemName);
-        if (previous) addCount(counts[type].previous, key, itemArtist, itemName);
+        const entries = type === 'artists' ? values[type] : [values[type]];
+        for (const entry of entries) {
+          if (!entry) continue;
+          const [key, itemArtist, itemName] = entry;
+          addCount(counts[type].history, key, itemArtist, itemName);
+          if (current) addCount(counts[type].current, key, itemArtist, itemName);
+          if (previous) addCount(counts[type].previous, key, itemArtist, itemName);
+        }
       }
     }
     if (updateId !== analysisUpdateId) return false;
@@ -399,8 +409,12 @@ function toggleRankingScrobbles(button, type, item) {
   const matches = visibleScrobbles.filter(track => {
     const rawArtist = textOf(track.artist, 'Unknown artist');
     const artist = ScrobbleVariants.resolveArtist(rawArtist);
-    if (type === 'artists') return artist === artistKey;
-    if (artist !== ScrobbleVariants.resolveArtist(item.secondary || '')) return false;
+    if (type === 'artists') return ScrobbleVariants.splitCredit(rawArtist).includes(artistKey);
+    if (type === 'albums') {
+      const rule = ScrobbleVariants.albumCredit(artist, textOf(track.album));
+      const albumArtist = rule?.compilation ? 'Various Artists' : (rule?.primaryArtists || [artist]).map(name => ScrobbleVariants.resolveArtist(name)).join(' + ');
+      if (albumArtist !== item.secondary) return false;
+    } else if (artist !== ScrobbleVariants.resolveArtist(item.secondary || '')) return false;
     if (type === 'tracks') return ScrobbleVariants.resolveTrack(rawArtist, textOf(track.name)) === item.primary;
     return ScrobbleVariants.resolveAlbum(rawArtist, textOf(track.album)) === item.primary;
   }).reverse();
