@@ -6,6 +6,7 @@
   const key = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
   let saved, credits, tracks = [], trackItems = [], albumItems = [], selectedTrack = null, selectedAlbum = null;
   let variantsWriteQueue = Promise.resolve();
+  let trackSearchDebounce;
   let suggestedArtistMappingKeys = new Set();
   const artistTreatment = name => {
     const raw = window.ScrobbleVariants.rawKey(name);
@@ -117,7 +118,7 @@
       saved.groups = result.groups; saved.decisions = result.decisions;
       refreshSuggestedArtistMappings();
       renderTrackList(); renderAlbumList();
-      if (selectedTrack) renderTrackEditor(selectedTrack.credit);
+      if (selectedTrack) renderTrackEditor(selectedTrack.credit, selectedTrack);
       if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
     });
   }
@@ -204,13 +205,16 @@
     trackItems = [...creditCounts.values()].sort((a, b) => b.count - a.count || a.credit.localeCompare(b.credit));
     albumItems = [...albumMap.values()].sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
   }
-  function refreshLists() {
-    observed();
-    refreshSuggestedArtistMappings();
-    renderTrackList(); renderAlbumList();
-    if (selectedTrack) renderTrackEditor(selectedTrack.credit);
-    if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
-    $('identityRules').value = JSON.stringify(credits.artists, null, 2);
+  async function refreshLists() {
+    await AppTiming.time('Credits page: aggregate observed track and album credits', () => observed());
+    await AppTiming.time('Credits page: detect suggested artist mappings', () => refreshSuggestedArtistMappings());
+    await AppTiming.time('Credits page: render track credit list', () => renderTrackList());
+    await AppTiming.time('Credits page: render album credit list', () => renderAlbumList());
+    await AppTiming.time('Credits page: initialize selected editors and identity rules', () => {
+      if (selectedTrack) renderTrackEditor(selectedTrack.credit, selectedTrack);
+      if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
+      $('identityRules').value = JSON.stringify(credits.artists, null, 2);
+    });
   }
   function renderTrackList() {
     const query = key($('trackSearch').value);
@@ -251,17 +255,25 @@
         root.querySelector('.item.active')?.classList.remove('active');
         button.classList.add('active');
         selectedTrack = item;
-        renderTrackEditor(item.credit);
+        renderTrackEditor(item.credit, item);
       }); root.append(button);
     }
   }
-  function renderTrackEditor(credit) {
+  function renderTrackEditor(credit, trackGroup = null) {
     const item = trackItems.find(value => value.credit === credit); if (!item) return;
-    const ruleIndex = credits.tracks.findIndex(value => key(value.credit) === key(credit));
-    const rule = ruleIndex >= 0 ? credits.tracks[ruleIndex] : null;
+    const targetCredits = [...new Set(trackGroup?.aliases?.length ? trackGroup.aliases : [credit])];
+    const matchingRules = credits.tracks.filter(value => targetCredits.some(alias => key(value.credit) === key(alias)));
+    const rule = matchingRules.find(value => key(value.credit) === key(credit)) || matchingRules[0] || null;
+    const hasTrackRule = matchingRules.length > 0;
+    const allSingleArtist = hasTrackRule && matchingRules.length === targetCredits.length && matchingRules.every(value => value.notCollaboration);
     const contributors = rule?.artists || suggestedSplit(credit);
     const editor = $('trackEditor'); editor.replaceChildren();
-    const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count.toLocaleString()} scrobbles use this exact artist credit. The rule applies to all of them.${item.identifiers.size ? ` Artist MBID(s): ${[...item.identifiers].join(', ')}` : ' No artist MBID is present in these scrobbles.'}`; editor.append(p);
+    const p = document.createElement('p'); p.className = 'muted';
+    p.textContent = targetCredits.length > 1
+      ? `${item.count.toLocaleString()} scrobbles across ${targetCredits.length} mapped credits. Split actions apply to every credit in this group.`
+      : `${item.count.toLocaleString()} scrobbles use this exact artist credit. The rule applies to all of them.`;
+    p.textContent += item.identifiers.size ? ` Artist MBID(s): ${[...item.identifiers].join(', ')}` : ' No artist MBID is present in these scrobbles.';
+    editor.append(p);
     const list = document.createElement('p'); list.textContent = 'Tracks using this credit: '; list.append(document.createTextNode([...item.examples.keys()].slice(0, 12).join(' · ') + (item.examples.size > 12 ? ' …' : ''))); editor.append(list);
     const albumDetails = document.createElement('details');
     const albumSummary = document.createElement('summary'); albumSummary.textContent = 'Albums containing this contributor credit: finding…'; albumDetails.append(albumSummary);
@@ -321,48 +333,57 @@
         category.disabled = false;
       }); block.append(category); editor.append(block);
     }
-    const currentRule = () => credits.tracks.findIndex(value => key(value.credit) === key(credit));
     const persistRuleInBackground = message => {
       window.ScrobbleVariants.setCredits(credits);
       renderTrackList();
+      const updatedGroup = visibleTrackItems().find(group => (group.aliases || [group.credit]).some(alias => key(alias) === key(credit)));
+      if (updatedGroup) {
+        selectedTrack = updatedGroup;
+        renderTrackEditor(updatedGroup.credit, updatedGroup);
+      }
       report(`Saving rule for “${credit}”…`);
       void save().then(() => report(message)).catch(error => report(`Could not save rule for “${credit}”: ${error.message}`));
     };
     const saveSplitRule = () => {
       const names = input.value.split('\n').map(value => value.trim()).filter(Boolean);
       if (!names.length) { report('Enter at least one artist.'); return; }
-      const index = currentRule();
-      const existing = index >= 0 ? credits.tracks[index] : {};
-      const next = { ...existing, credit, artists: names, notCollaboration: false };
-      if (index >= 0) credits.tracks[index] = next; else credits.tracks.push(next);
-      persistRuleInBackground(`Saved rule for “${credit}”.`);
+      for (const targetCredit of targetCredits) {
+        const index = credits.tracks.findIndex(value => key(value.credit) === key(targetCredit));
+        const existing = index >= 0 ? credits.tracks[index] : {};
+        const next = { ...existing, credit: targetCredit, artists: names, notCollaboration: false };
+        if (index >= 0) credits.tracks[index] = next; else credits.tracks.push(next);
+      }
+      persistRuleInBackground(`Saved split for ${targetCredits.length} credit${targetCredits.length === 1 ? '' : 's'} in “${credit}”.`);
     };
     const markSingleArtist = () => {
-      const index = currentRule();
-      const singleRule = { credit, artists: [credit], notCollaboration: true };
-      if (index >= 0) credits.tracks[index] = singleRule; else credits.tracks.push(singleRule);
-      persistRuleInBackground(`Saved single-artist override for “${credit}”.`);
+      for (const targetCredit of targetCredits) {
+        const index = credits.tracks.findIndex(value => key(value.credit) === key(targetCredit));
+        const singleRule = { credit: targetCredit, artists: [targetCredit], notCollaboration: true };
+        if (index >= 0) credits.tracks[index] = singleRule; else credits.tracks.push(singleRule);
+      }
+      persistRuleInBackground(`Marked ${targetCredits.length} credit${targetCredits.length === 1 ? '' : 's'} as not a collaboration.`);
     };
     const removeSplitRule = () => {
-      const index = currentRule();
-      if (index < 0) return;
-      const wasSingleArtist = credits.tracks[index].notCollaboration;
-      credits.tracks.splice(index, 1);
-      persistRuleInBackground(wasSingleArtist
-        ? `Removed single-artist override for “${credit}”.`
-        : `Removed rule for “${credit}”; the suggestion will apply.`);
+      const priorRules = credits.tracks.filter(value => targetCredits.some(alias => key(alias) === key(value.credit)));
+      if (!priorRules.length) return;
+      credits.tracks = credits.tracks.filter(value => !targetCredits.some(alias => key(alias) === key(value.credit)));
+      const hadSingleArtist = priorRules.some(value => value.notCollaboration);
+      persistRuleInBackground(hadSingleArtist
+        ? `Removed rules for ${targetCredits.length} credit${targetCredits.length === 1 ? '' : 's'}; collaboration suggestions will apply.`
+        : `Removed splits for ${targetCredits.length} credit${targetCredits.length === 1 ? '' : 's'}; suggestions will apply.`);
     };
     const createSplitRuleActions = () => {
       const actions = document.createElement('div'); actions.className = 'split-rule-actions';
-      const saveButton = document.createElement('button'); saveButton.textContent = rule ? 'Update split rule' : 'Save suggested split';
+      const groupLabel = targetCredits.length > 1 ? ` (${targetCredits.length} grouped credits)` : '';
+      const saveButton = document.createElement('button'); saveButton.textContent = `${hasTrackRule ? 'Update split rule' : 'Save suggested split'}${groupLabel}`;
       saveButton.addEventListener('click', saveSplitRule); actions.append(saveButton);
       const singleArtistButton = document.createElement('button'); singleArtistButton.className = 'secondary';
-      singleArtistButton.textContent = 'Mark as not a collaboration';
-      singleArtistButton.disabled = Boolean(rule?.notCollaboration);
+      singleArtistButton.textContent = `Mark as not a collaboration${groupLabel}`;
+      singleArtistButton.disabled = allSingleArtist;
       singleArtistButton.addEventListener('click', markSingleArtist); actions.append(singleArtistButton);
       const remove = document.createElement('button'); remove.className = 'secondary';
-      remove.textContent = rule?.notCollaboration ? 'Remove single-artist override' : 'Remove split rule';
-      remove.disabled = !rule;
+      remove.textContent = `${matchingRules.some(value => value.notCollaboration) ? 'Remove single-artist override' : 'Remove split rule'}${groupLabel}`;
+      remove.disabled = !hasTrackRule;
       remove.addEventListener('click', removeSplitRule); actions.append(remove);
       return actions;
     };
@@ -436,7 +457,13 @@
     }); editor.append(saveButton);
     if (rule) { const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = 'Remove album rule'; remove.addEventListener('click', async () => { credits.albums.splice(index, 1); try { await save(); report('Removed album credit rule.'); } catch (error) { report(error.message); } }); editor.append(remove); }
   }
-  $('trackSearch').addEventListener('input', renderTrackList); $('albumSearch').addEventListener('input', renderAlbumList);
+  $('trackSearch').addEventListener('input', () => {
+    clearTimeout(trackSearchDebounce);
+    trackSearchDebounce = setTimeout(() => {
+      void AppTiming.time('Credits page: filter track artist credits', () => renderTrackList());
+    }, 300);
+  });
+  $('albumSearch').addEventListener('input', renderAlbumList);
   document.querySelectorAll('[data-track-filter]').forEach(input => input.addEventListener('change', renderTrackList));
   $('albumFilter').addEventListener('change', renderAlbumList);
   $('showUnmapped').addEventListener('change', () => { renderTrackList(); renderAlbumList(); });
@@ -457,11 +484,11 @@
     credits = saved.credits || { artists: [], tracks: [], albums: [] };
     for (const type of ['artists', 'tracks', 'albums']) credits[type] ||= [];
     tracks = Array.isArray(scrobbleBody.scrobbles) ? scrobbleBody.scrobbles : [];
-    await window.ScrobbleVariants.load(username);
-    await window.ScrobbleCategories.load(username);
-    window.ScrobbleCategories.prepare(tracks);
-    await AppTiming.time('Credits page: build track and album credit lists', async () => refreshLists());
-    report(`${tracks.length.toLocaleString()} scrobbles loaded. Select an item to review suggestions and matching items.`);
+    await AppTiming.time('Credits page: load variant index', () => window.ScrobbleVariants.load(username));
+    await AppTiming.time('Credits page: load listening categories', () => window.ScrobbleCategories.load(username));
+    await AppTiming.time('Credits page: prepare category indexes', () => window.ScrobbleCategories.prepare(tracks));
+    await refreshLists();
+    await AppTiming.time('Credits page: finalize initial status', () => report(`${tracks.length.toLocaleString()} scrobbles loaded. Select an item to review suggestions and matching items.`));
     });
   })().catch(error => report(error.message));
 })();
