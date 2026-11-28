@@ -222,6 +222,7 @@ function renderCandidates(candidates, variants) {
 }
 
 async function loadPage() {
+  return AppTiming.time('Similarity page: load, index, and detect variants', async () => {
   if (!username) throw new Error('Open Similarity Detection from Listening Analysis so the Last.fm username is included.');
   let scrobbles = [];
   try { scrobbles = JSON.parse(sessionStorage.getItem(`lastfm_scrobbles_${username.toLowerCase()}`) || '[]'); } catch {}
@@ -240,6 +241,7 @@ async function loadPage() {
   const count = Object.values(candidates).reduce((total, groups) => total + groups.length, 0);
   status.textContent = `Reviewed ${scrobbles.length.toLocaleString()} scrobbles and found ${count.toLocaleString()} variation groups. Choose a canonical name to merge; other decisions are saved separately.`;
   renderCandidates(candidates, variants);
+  });
 }
 
 document.getElementById('rerenderList').addEventListener('click', async event => {

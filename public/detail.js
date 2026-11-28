@@ -397,6 +397,7 @@ function buildRelatedTable(title, records, kind, emptyText, itemHeading, related
 }
 
 function render(scrobbles) {
+  return AppTiming.time('Detail page: process and render entity history', async () => {
   detailScrobbles = scrobbles;
   const scoped = scrobbles.filter(track => categoryFilter === 'all' || ScrobbleCategories.includesCategory(ScrobbleCategories.category(username, track), categoryFilter));
   const selected = scoped.filter(matches);
@@ -512,6 +513,7 @@ function render(scrobbles) {
     );
   }
   renderTrackScrobbleHistory(scrobbles);
+  });
 }
 
 async function loadMusicBrainzEntityDetails() {
@@ -587,6 +589,7 @@ async function loadMusicBrainzEntityDetails() {
 }
 
 async function load() {
+  return AppTiming.time('Detail page: initial read and setup', async () => {
   updateLoadingStep(1, 'Checking this listening detail…');
   await yieldToBrowser();
   if (!username || !['artist', 'album', 'track'].includes(type) || !name) throw new Error('This detail link is incomplete. Open the item again from Listening Analysis.');
@@ -638,6 +641,7 @@ async function load() {
   document.getElementById('loading').setAttribute('aria-busy', 'false');
   document.getElementById('content').hidden = false;
   document.getElementById('loading').hidden = true;
+  });
 }
 
 load().catch(error => {

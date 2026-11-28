@@ -70,6 +70,16 @@ const logger = {
   debug: (cat, msg, meta) => console.debug(formatLog('DEBUG', cat, msg, meta)),
 };
 
+async function timeOperation(label, operation) {
+  const startedAt = process.hrtime.bigint();
+  try {
+    return await operation();
+  } finally {
+    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    logger.info('Timing', `${label}: ${elapsedMs.toFixed(1)}ms`);
+  }
+}
+
 const app = express();
 
 // --- Server start with fallback port ----------------------------------------
@@ -182,6 +192,7 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json());
+app.get('/timing.js', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'timing.js')));
 // This endpoint exposes only a non-secret convenience setting to the UI.
 app.get('/api/config', (req, res) => {
   res.json({
@@ -302,10 +313,12 @@ async function loadVariants(username) {
 }
 
 async function saveVariants(username, variants) {
+  return timeOperation(`Save variants and credits for ${username}`, async () => {
   const filePath = getVariantFilePath(username);
   const temporaryPath = `${filePath}.tmp`;
   await fs.writeFile(temporaryPath, JSON.stringify(variants, null, 2));
   await fs.rename(temporaryPath, filePath);
+  });
 }
 
 async function loadCategories(username) {
@@ -330,14 +343,17 @@ async function loadCategories(username) {
 }
 
 async function saveCategories(username, categories) {
+  return timeOperation(`Save categories for ${username}`, async () => {
   const filePath = getCategoryFilePath(username);
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
   await fs.writeFile(temporaryPath, JSON.stringify(categories, null, 2));
   await fs.rename(temporaryPath, filePath);
+  });
 }
 
 // Read scrobbles from file
 async function loadScrobbles(username) {
+  return timeOperation(`Read scrobbles for ${username}`, async () => {
   const filePath = getDataFilePath(username);
   try {
     const data = await fs.readFile(filePath, 'utf-8');
@@ -361,10 +377,12 @@ async function loadScrobbles(username) {
     }
     return [];
   }
+  });
 }
 
 // Save scrobbles to file sorted chronologically and deduplicated
 async function saveScrobbles(username, scrobbles) {
+  return timeOperation(`Save ${scrobbles.length} scrobbles for ${username}`, async () => {
   const filePath = getDataFilePath(username);
   const uniqueMap = new Map();
   for (const track of scrobbles) {
@@ -380,9 +398,11 @@ async function saveScrobbles(username, scrobbles) {
   await fs.writeFile(filePath, JSON.stringify(cleanList, null, 2));
   await saveCompactScrobbles(username, cleanList);
   return cleanList;
+  });
 }
 
 async function saveCompactScrobbles(username, scrobbles) {
+  return timeOperation(`Build and save compact scrobbles for ${username}`, async () => {
   const normalizationConfig = JSON.parse(await fs.readFile(NORMALIZATION_CONFIG_PATH, 'utf8'));
   const compactList = normalizeScrobbleItems(scrobbles, normalizationConfig)
     .map(({ name, artist, album, date, mbid, normalization }) => ({ name, artist, album, date, ...(mbid ? { mbid } : {}), ...(normalization ? { normalization } : {}) }));
@@ -391,6 +411,7 @@ async function saveCompactScrobbles(username, scrobbles) {
   await fs.writeFile(temporaryPath, JSON.stringify(compactList));
   await fs.rename(temporaryPath, compactPath);
   return compactList;
+  });
 }
 
 async function rebuildAllCompactScrobbles() {

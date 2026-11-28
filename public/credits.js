@@ -9,6 +9,7 @@
   const suggestedSplit = credit => String(credit).split(marker).map(part => part.trim()).filter(Boolean);
   const report = message => { $('status').textContent = message; };
   async function save() {
+    return AppTiming.time('Credits page: save credit rules', async () => {
     window.ScrobbleVariants.setCredits(credits);
     const response = await fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...saved, credits }) });
     const body = await response.json();
@@ -17,6 +18,7 @@
     renderTrackList(); renderAlbumList();
     if (selectedTrack) renderTrackEditor(selectedTrack.credit);
     if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
+    });
   }
   async function saveArtistMapping(observedName, canonicalName) {
     const canonical = canonicalName.trim();
@@ -297,6 +299,7 @@
     catch (error) { report(error.message); }
   });
   (async () => {
+    return AppTiming.time('Credits page: initial read and process scrobbles', async () => {
     if (!username) throw new Error('No username was provided. Return to the dashboard and load a user first.');
     const [variantResponse, scrobbleResponse] = await Promise.all([
       fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`), fetch(`/api/scrobbles/${encodeURIComponent(username)}`),
@@ -311,6 +314,8 @@
     await window.ScrobbleVariants.load(username);
     await window.ScrobbleCategories.load(username);
     window.ScrobbleCategories.prepare(tracks);
-    refreshLists(); report(`${tracks.length.toLocaleString()} scrobbles loaded. Select an item to review suggestions and matching items.`);
+    await AppTiming.time('Credits page: build track and album credit lists', async () => refreshLists());
+    report(`${tracks.length.toLocaleString()} scrobbles loaded. Select an item to review suggestions and matching items.`);
+    });
   })().catch(error => report(error.message));
 })();

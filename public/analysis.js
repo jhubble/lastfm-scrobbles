@@ -453,6 +453,7 @@ function renderScrobbleBatch(container, tracks, start = 0) {
 }
 
 async function updateAnalysis() {
+  return AppTiming.time('Analysis: filter, rank, render, and calculate insights', async () => {
   syncAnalysisUrl();
   const updateId = ++analysisUpdateId;
   clearAnalysisStale();
@@ -512,6 +513,7 @@ async function updateAnalysis() {
   if (!insightsUpdated || updateId !== analysisUpdateId) return;
   document.querySelectorAll('[data-range]').forEach(button => button.classList.toggle('active', button.dataset.range === activeRange.label));
   finishAnalysisLoading(updateId);
+  });
 }
 
 document.getElementById('categoryFilter').addEventListener('change', event => { categoryFilter = event.target.value; updateAnalysis(); });
@@ -683,6 +685,7 @@ document.getElementById('applyLimit').addEventListener('click', () => {
 });
 
 async function loadScrobbles() {
+  return AppTiming.time('Analysis page: initial scrobble read and setup', async () => {
   const loading = document.getElementById('loadingIndicator');
   const loadingMessage = document.getElementById('loadingMessage');
   if (loading) loading.style.display = 'flex';
@@ -711,6 +714,7 @@ async function loadScrobbles() {
   await new Promise(resolve => requestAnimationFrame(resolve));
   buildShortcuts();
   await updateAnalysis();
+  });
 }
 
 restoreAnalysisFilters();
