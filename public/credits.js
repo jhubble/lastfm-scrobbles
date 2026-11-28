@@ -9,6 +9,7 @@
   const suggestedSplit = credit => String(credit).split(marker).map(part => part.trim()).filter(Boolean);
   const report = message => { $('status').textContent = message; };
   async function save() {
+    window.ScrobbleVariants.setCredits(credits);
     const response = await fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...saved, credits }) });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || 'Could not save credits.');
@@ -46,22 +47,33 @@
     }
     parent.append(details);
   };
-  function albumsForTrackCredit(credit) {
+  const yieldToBrowser = () => new Promise(resolve => setTimeout(resolve, 0));
+  async function albumsForTrackCredit(credit, isCurrent, onProgress) {
     const artists = new Set(window.ScrobbleVariants.splitCredit(credit).map(name => key(window.ScrobbleVariants.resolveArtist(name))));
     const albums = new Map();
-    for (const track of tracks) {
-      const trackArtist = text(track.artist), album = text(track.album);
-      if (!album) continue;
-      const mbid = typeof track.album === 'object' ? track.album?.mbid : '';
-      const albumRule = window.ScrobbleVariants.albumCredit(trackArtist, album);
-      const primaryKey = albumRule?.compilation ? 'various artists' : (albumRule?.primaryArtists || [window.ScrobbleVariants.resolveArtist(trackArtist)]).map(name => key(window.ScrobbleVariants.resolveArtist(name))).sort().join('+');
-      const albumKey = mbid ? `mbid:${mbid}` : `${key(window.ScrobbleVariants.resolveAlbum(trackArtist, album))}\u0000${primaryKey}`;
-      const entry = albums.get(albumKey) || { album: window.ScrobbleVariants.resolveAlbum(trackArtist, album), count: 0, titles: new Set(), artists: new Set(), matchingCredit: false };
-      entry.count++; entry.titles.add(text(track.name) || 'Unknown track');
-      for (const name of window.ScrobbleVariants.splitCredit(trackArtist)) entry.artists.add(window.ScrobbleVariants.resolveArtist(name));
-      if (window.ScrobbleVariants.splitCredit(trackArtist).some(name => artists.has(key(window.ScrobbleVariants.resolveArtist(name))))) entry.matchingCredit = true;
-      albums.set(albumKey, entry);
+    const batchSize = 1000;
+    for (let start = 0; start < tracks.length; start += batchSize) {
+      if (!isCurrent()) return [];
+      const end = Math.min(start + batchSize, tracks.length);
+      for (let i = start; i < end; i++) {
+        const track = tracks[i];
+        const trackArtist = text(track.artist), album = text(track.album);
+        if (!album) continue;
+        const mbid = typeof track.album === 'object' ? track.album?.mbid : '';
+        const albumRule = window.ScrobbleVariants.albumCredit(trackArtist, album);
+        const primaryKey = albumRule?.compilation ? 'various artists' : (albumRule?.primaryArtists || [window.ScrobbleVariants.resolveArtist(trackArtist)]).map(name => key(window.ScrobbleVariants.resolveArtist(name))).sort().join('+');
+        const albumKey = mbid ? `mbid:${mbid}` : `${key(window.ScrobbleVariants.resolveAlbum(trackArtist, album))}\u0000${primaryKey}`;
+        const entry = albums.get(albumKey) || { album: window.ScrobbleVariants.resolveAlbum(trackArtist, album), count: 0, titles: new Set(), artists: new Set(), matchingCredit: false };
+        entry.count++; entry.titles.add(text(track.name) || 'Unknown track');
+        const trackArtists = window.ScrobbleVariants.splitCredit(trackArtist);
+        for (const name of trackArtists) entry.artists.add(window.ScrobbleVariants.resolveArtist(name));
+        if (trackArtists.some(name => artists.has(key(window.ScrobbleVariants.resolveArtist(name))))) entry.matchingCredit = true;
+        albums.set(albumKey, entry);
+      }
+      onProgress(end, tracks.length);
+      if (end < tracks.length) await yieldToBrowser();
     }
+    if (!isCurrent()) return [];
     return [...albums.values()].filter(item => item.matchingCredit).sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
   }
   function albumsForAlbumCredit(item, currentAlbum) {
@@ -135,10 +147,17 @@
     const editor = $('trackEditor'); editor.replaceChildren();
     const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count.toLocaleString()} scrobbles use this exact artist credit. The rule applies to all of them.${item.identifiers.size ? ` Artist MBID(s): ${[...item.identifiers].join(', ')}` : ' No artist MBID is present in these scrobbles.'}`; editor.append(p);
     const list = document.createElement('p'); list.textContent = 'Tracks using this credit: '; list.append(document.createTextNode([...item.examples.keys()].slice(0, 12).join(' · ') + (item.examples.size > 12 ? ' …' : ''))); editor.append(list);
-    const relatedAlbums = albumsForTrackCredit(credit);
     const albumDetails = document.createElement('details');
-    const albumSummary = document.createElement('summary'); albumSummary.textContent = `Albums containing this contributor credit: ${relatedAlbums.length}`; albumDetails.append(albumSummary);
-    if (relatedAlbums.length) {
+    const albumSummary = document.createElement('summary'); albumSummary.textContent = 'Albums containing this contributor credit: finding…'; albumDetails.append(albumSummary);
+    editor.append(albumDetails);
+    setTimeout(async () => {
+      const isCurrent = () => albumDetails.isConnected && selectedTrack?.credit === credit;
+      const relatedAlbums = await albumsForTrackCredit(credit, isCurrent, (done, total) => {
+        if (isCurrent()) albumSummary.textContent = `Albums containing this contributor credit: checking ${done.toLocaleString()} of ${total.toLocaleString()} scrobbles…`;
+      });
+      if (!isCurrent()) return;
+      albumSummary.textContent = `Albums containing this contributor credit: ${relatedAlbums.length}`;
+      if (!relatedAlbums.length) return;
       const albumList = document.createElement('ul');
       for (const related of relatedAlbums) {
         const li = document.createElement('li');
@@ -150,8 +169,7 @@
         contents.append(trackList); li.append(contents); albumList.append(li);
       }
       albumDetails.append(albumList);
-    }
-    editor.append(albumDetails);
+    }, 0);
     const label = document.createElement('label'); label.textContent = 'Contributor names, one per line'; editor.append(label);
     const input = document.createElement('textarea'); input.value = contributors.join('\n'); editor.append(input);
     const mappingHeading = document.createElement('h3'); mappingHeading.textContent = 'Map contributor names and set artist category'; editor.append(mappingHeading);
@@ -199,7 +217,19 @@
       singleArtistButton.addEventListener('click', async () => {
         const singleRule = { credit, artists: [credit], notCollaboration: true };
         if (ruleIndex >= 0) credits.tracks[ruleIndex] = singleRule; else credits.tracks.push(singleRule);
-        try { await save(); report(`Saved single-artist override for “${credit}”.`); } catch (error) { report(error.message); }
+        window.ScrobbleVariants.setCredits(credits);
+        renderTrackList(); renderTrackEditor(credit);
+        report(`Saving single-artist override for “${credit}”…`);
+        try { await save(); report(`Saved single-artist override for “${credit}”.`); }
+        catch (error) {
+          const optimisticIndex = credits.tracks.findIndex(value => key(value.credit) === key(credit));
+          if (optimisticIndex >= 0) {
+            if (rule) credits.tracks[optimisticIndex] = rule;
+            else credits.tracks.splice(optimisticIndex, 1);
+          }
+          window.ScrobbleVariants.setCredits(credits);
+          renderTrackList(); renderTrackEditor(credit); report(`Could not save override: ${error.message}`);
+        }
       }); editor.append(singleArtistButton);
     }
     if (rule) {

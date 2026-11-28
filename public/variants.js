@@ -58,6 +58,9 @@
     return (saved.credits?.albums || []).find(rule => rawKey(rule.album) === rawKey(album)
       && (!rule.artist || artists.includes(rawKey(rule.artist)))) || null;
   };
+  const setCredits = credits => {
+    saved.credits = { artists: credits?.artists || [], tracks: credits?.tracks || [], albums: credits?.albums || [] };
+  };
   const load = async username => {
     const response = await fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`);
     const data = await response.json();
@@ -120,5 +123,5 @@
       })]));
   };
   rebuildIndexes();
-  window.ScrobbleVariants = { load, save, detect, resolveArtist, resolveAlbum, resolveTrack, variantsFor, splitCredit, albumCredit, rawKey };
+  window.ScrobbleVariants = { load, save, detect, resolveArtist, resolveAlbum, resolveTrack, variantsFor, splitCredit, albumCredit, setCredits, rawKey };
 })();
