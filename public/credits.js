@@ -82,15 +82,24 @@
       else credits.tracks.push({ credit, artists: names });
       try { await save(); report(`Saved rule for “${credit}”.`); } catch (error) { report(error.message); }
     }); editor.append(saveButton);
-    const singleArtistButton = document.createElement('button'); singleArtistButton.className = 'secondary';
-    singleArtistButton.textContent = rule?.notCollaboration ? 'Marked as one artist' : 'Mark as not a collaboration';
-    singleArtistButton.disabled = Boolean(rule?.notCollaboration);
-    singleArtistButton.addEventListener('click', async () => {
-      const singleRule = { credit, artists: [credit], notCollaboration: true };
-      if (ruleIndex >= 0) credits.tracks[ruleIndex] = singleRule; else credits.tracks.push(singleRule);
-      try { await save(); report(`Saved single-artist override for “${credit}”.`); } catch (error) { report(error.message); }
-    }); editor.append(singleArtistButton);
-    if (rule) { const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = 'Remove rule (use suggestion)'; remove.addEventListener('click', async () => { credits.tracks.splice(ruleIndex, 1); try { await save(); report('Removed custom split rule.'); } catch (error) { report(error.message); } }); editor.append(remove); }
+    if (!rule?.notCollaboration) {
+      const singleArtistButton = document.createElement('button'); singleArtistButton.className = 'secondary';
+      singleArtistButton.textContent = 'Mark as not a collaboration';
+      singleArtistButton.addEventListener('click', async () => {
+        const singleRule = { credit, artists: [credit], notCollaboration: true };
+        if (ruleIndex >= 0) credits.tracks[ruleIndex] = singleRule; else credits.tracks.push(singleRule);
+        try { await save(); report(`Saved single-artist override for “${credit}”.`); } catch (error) { report(error.message); }
+      }); editor.append(singleArtistButton);
+    }
+    if (rule) {
+      const remove = document.createElement('button'); remove.className = 'secondary';
+      remove.textContent = rule.notCollaboration ? 'Remove single-artist override (treat as collaboration)' : 'Remove rule (use suggestion)';
+      remove.addEventListener('click', async () => {
+        credits.tracks.splice(ruleIndex, 1);
+        try { await save(); report(rule.notCollaboration ? 'Removed single-artist override; the collaboration suggestion will apply.' : 'Removed custom split rule.'); }
+        catch (error) { report(error.message); }
+      }); editor.append(remove);
+    }
   }
   function renderAlbumList() {
     const query = key($('albumSearch').value); const root = $('albumItems'); root.replaceChildren();
