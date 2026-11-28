@@ -5,8 +5,13 @@
   const text = value => typeof value === 'string' ? value : String(value?.['#text'] || value?.name || '');
   const key = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
   let saved, credits, tracks = [], trackItems = [], albumItems = [], selectedTrack = null, selectedAlbum = null;
-  const marker = /\s+(?:feat(?:uring)?\.?|ft\.?|with|x|&|\+)\s+/iu;
-  const suggestedSplit = credit => String(credit).split(marker).map(part => part.trim()).filter(Boolean);
+  const suggestedSplit = credit => {
+    const value = String(credit || '');
+    const separator = value.includes('&')
+      ? /\s*(?:,|\s+(?:feat(?:uring)?\.?|ft\.?|with|x|&|\+)\s*)/iu
+      : /\s+(?:feat(?:uring)?\.?|ft\.?|with|x|&|\+)\s+/iu;
+    return value.split(separator).map(part => part.trim()).filter(Boolean);
+  };
   const report = message => { $('status').textContent = message; };
   async function save() {
     return AppTiming.time('Credits page: save credit rules', async () => {

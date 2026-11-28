@@ -50,7 +50,13 @@
   };
   const splitCredit = credit => {
     const explicit = (saved.credits?.tracks || []).find(rule => rawKey(rule.credit) === rawKey(credit));
-    const names = explicit?.artists || String(credit || '').split(/\s+(?:feat(?:uring)?\.?|ft\.?|with|x|&|\+)\s+/iu).map(value => value.trim()).filter(Boolean);
+    const value = String(credit || '');
+    // Commas are list separators when the credit also uses an ampersand for
+    // its final artist (for example, "A, B & C"). Preserve commas otherwise.
+    const separator = value.includes('&')
+      ? /\s*(?:,|\s+(?:feat(?:uring)?\.?|ft\.?|with|x|&|\+)\s*)/iu
+      : /\s+(?:feat(?:uring)?\.?|ft\.?|with|x|&|\+)\s+/iu;
+    const names = explicit?.artists || value.split(separator).map(part => part.trim()).filter(Boolean);
     return [...new Set(names.map(name => resolveArtist(name)))];
   };
   const albumCredit = (artist, album) => {
