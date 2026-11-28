@@ -49,7 +49,8 @@
       const hasRule = credits.tracks.some(rule => key(rule.credit) === key(item.credit));
       const hasSuggestion = suggestedSplit(item.credit).length > 1;
       const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
-        || (mode === 'suggestion' && hasSuggestion) || (mode === 'identified' && (item.identifiers.size > 0 || hasRule));
+        || (mode === 'suggestion' && hasSuggestion) || (mode === 'override' && Boolean(credits.tracks.find(rule => key(rule.credit) === key(item.credit))?.notCollaboration))
+        || (mode === 'collab-rule' && (hasSuggestion || hasRule));
       return matchesMode && (!query || key(item.credit).includes(query));
     });
     if (!items.length) { root.innerHTML = '<div class="empty">No matching credits.</div>'; return; }
@@ -59,7 +60,7 @@
       const button = document.createElement('button'); button.className = `item${selectedTrack?.credit === item.credit ? ' active' : ''}`;
       button.innerHTML = '';
       button.append(document.createTextNode(item.credit));
-      const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${item.identifiers.size ? `${item.identifiers.size} artist MBID(s) · ` : ''}${rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
+      const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${item.identifiers.size ? `${item.identifiers.size} artist MBID(s) · ` : ''}${rule?.notCollaboration ? 'override: single artist' : rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
       button.append(detail); button.addEventListener('click', () => { selectedTrack = item; renderTrackList(); renderTrackEditor(item.credit); }); root.append(button);
     }
   }
@@ -77,10 +78,18 @@
     saveButton.addEventListener('click', async () => {
       const names = input.value.split('\n').map(value => value.trim()).filter(Boolean);
       if (!names.length) { report('Enter at least one artist.'); return; }
-      if (ruleIndex >= 0) credits.tracks[ruleIndex] = { ...credits.tracks[ruleIndex], credit, artists: names };
+      if (ruleIndex >= 0) credits.tracks[ruleIndex] = { ...credits.tracks[ruleIndex], credit, artists: names, notCollaboration: false };
       else credits.tracks.push({ credit, artists: names });
       try { await save(); report(`Saved rule for “${credit}”.`); } catch (error) { report(error.message); }
     }); editor.append(saveButton);
+    const singleArtistButton = document.createElement('button'); singleArtistButton.className = 'secondary';
+    singleArtistButton.textContent = rule?.notCollaboration ? 'Marked as one artist' : 'Mark as not a collaboration';
+    singleArtistButton.disabled = Boolean(rule?.notCollaboration);
+    singleArtistButton.addEventListener('click', async () => {
+      const singleRule = { credit, artists: [credit], notCollaboration: true };
+      if (ruleIndex >= 0) credits.tracks[ruleIndex] = singleRule; else credits.tracks.push(singleRule);
+      try { await save(); report(`Saved single-artist override for “${credit}”.`); } catch (error) { report(error.message); }
+    }); editor.append(singleArtistButton);
     if (rule) { const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = 'Remove rule (use suggestion)'; remove.addEventListener('click', async () => { credits.tracks.splice(ruleIndex, 1); try { await save(); report('Removed custom split rule.'); } catch (error) { report(error.message); } }); editor.append(remove); }
   }
   function renderAlbumList() {
@@ -88,8 +97,9 @@
     const mode = $('albumFilter').value;
     const items = albumItems.filter(item => {
       const hasRule = credits.albums.some(rule => key(rule.album) === key(item.album) && (!rule.artist || key(rule.artist) === key(item.artist)));
+      const hasSuggestion = item.artists.size > 1;
       const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
-        || (mode === 'suggestion' && item.artists.size > 1) || (mode === 'identified' && (item.identifiers.size > 0 || hasRule));
+        || (mode === 'suggestion' && hasSuggestion) || (mode === 'override' && hasRule) || (mode === 'collab-rule' && (hasSuggestion || hasRule));
       return matchesMode && (!query || key(`${item.artist} ${item.album}`).includes(query));
     });
     if (!items.length) { root.innerHTML = '<div class="empty">No matching albums.</div>'; return; }
