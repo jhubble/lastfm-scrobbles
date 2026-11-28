@@ -173,7 +173,8 @@
     const label = document.createElement('label'); label.textContent = 'Contributor names, one per line'; editor.append(label);
     const input = document.createElement('textarea'); input.value = contributors.join('\n'); editor.append(input);
     const mappingHeading = document.createElement('h3'); mappingHeading.textContent = 'Map contributor names and set artist category'; editor.append(mappingHeading);
-    for (const contributor of contributors) {
+    const mappingNames = rule?.notCollaboration ? [credit] : suggestedSplit(credit);
+    for (const contributor of [...new Set(mappingNames.length ? mappingNames : contributors)]) {
       const block = document.createElement('div'); block.className = 'card';
       const observedName = contributor;
       const resolvedName = window.ScrobbleVariants.resolveArtist(observedName);
@@ -183,7 +184,7 @@
       variantSummary.textContent = knownVariants.length > 1 ? `Already mapped spellings: ${knownVariants.join(' · ')}` : 'No other spellings are currently mapped to this artist.';
       block.append(variantSummary);
       const canonicalInput = document.createElement('input'); canonicalInput.type = 'text'; canonicalInput.value = resolvedName; block.append(canonicalInput);
-      const mapButton = document.createElement('button'); mapButton.className = 'secondary'; mapButton.textContent = 'Map this spelling to canonical name';
+      const mapButton = document.createElement('button'); mapButton.className = 'secondary'; mapButton.textContent = 'Save artist name mapping';
       mapButton.addEventListener('click', async () => {
         try { await saveArtistMapping(observedName, canonicalInput.value); report(`Mapped “${observedName}” to “${canonicalInput.value.trim()}”.`); }
         catch (error) { report(error.message); }
