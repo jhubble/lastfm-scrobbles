@@ -4,9 +4,12 @@ let selectedThrottleMs = 1000;
 let activityLogCount = 0;
 let loadedScrobbles = [];
 
-const setStatus = (msg) => {
+const setStatus = (msg, state = '') => {
   const el = document.getElementById('status');
-  if (el) el.innerText = msg;
+  if (el) {
+    el.innerText = msg;
+    el.classList.toggle('status-active', state === 'active');
+  }
 };
 
 function openAnalysis() {
@@ -401,13 +404,21 @@ async function fetchLocalData(silent = false, loadingMessage = '') {
   const username = document.getElementById('username').value.trim();
   if (!username) return alert('Please enter a username');
 
-  if (!silent || loadingMessage) setStatus(loadingMessage || 'Loading local data...');
+  if (!silent || loadingMessage) setStatus(loadingMessage || 'Loading saved scrobbles…', 'active');
   try {
     const res = await fetch(`/api/scrobbles/${encodeURIComponent(username)}`);
+    const contentType = res.headers.get('content-type') || '';
+    if (res.status === 404) {
+      throw new Error('The local server does not recognize this data API. Make sure the backend for this project has finished starting, then refresh this page. If the 404 continues, stop any older backend instance and start the current project backend.');
+    }
+    if (!res.ok) throw new Error(`The local server returned HTTP ${res.status}.`);
+    if (!contentType.includes('application/json')) {
+      throw new Error('The local server returned a web page instead of data. It may still be starting up. Wait a few seconds, then click “Load Scrobbles” to try again.');
+    }
     const data = await res.json();
 
     if (!data.stats) {
-      if (!silent || loadingMessage) setStatus('No local data found for this user. Click "Download All" to fetch.');
+    if (!silent || loadingMessage) setStatus('No local data found for this user. Click "Download All" to fetch.');
       checkUserStatus(username, true);
       return;
     }
@@ -416,8 +427,8 @@ async function fetchLocalData(silent = false, loadingMessage = '') {
     window.loadedScrobbles = loadedScrobbles;
     try {
       sessionStorage.setItem(`lastfm_scrobbles_${username.toLowerCase()}`, JSON.stringify(loadedScrobbles));
-    } catch (err) {
-      console.warn('Could not cache scrobbles for analysis:', err.message);
+    } catch {
+      // Analysis can load these from the local API; session storage is only a fast path.
     }
 
     document.getElementById('stTotal').innerText = data.stats.totalScrobbles.toLocaleString();
@@ -456,7 +467,12 @@ async function fetchLocalData(silent = false, loadingMessage = '') {
     if (!silent || loadingMessage) setStatus('Data loaded successfully.');
     checkUserStatus(username, true);
   } catch (err) {
-    if (!silent || loadingMessage) setStatus('Error loading local data: ' + err.message);
+    if (!silent || loadingMessage) {
+      const message = err instanceof TypeError
+        ? 'Could not reach the local server. If it was just restarted, wait until startup finishes, then click “Load Scrobbles” to try again.'
+        : err.message;
+      setStatus('Could not load saved scrobbles. ' + message);
+    }
   }
 }
 
@@ -575,7 +591,7 @@ async function syncNewer() {
   dismissDownloadError();
   const throttleMs = getSelectedThrottleMs();
 
-  setStatus('Checking for newer scrobbles...');
+  setStatus('Fetching newer scrobbles from Last.fm… Your saved library is loaded; this checks for recent plays.', 'active');
   addActivityLog(`🔄 Checking for newer scrobbles (throttle: ${throttleMs}ms)...`, 'info');
   setButtonsBusy(true);
   try {
@@ -792,6 +808,7 @@ async function loadMusicBrainzThrottle() {
   try {
     const response = await fetch('/api/musicbrainz/throttle');
     if (response.ok) displayMusicBrainzThrottle((await response.json()).throttleMs);
+    else if (response.status === 404) console.warn('MusicBrainz throttle API returned 404. Wait for the project backend to finish starting and refresh; if it continues, restart this project’s backend and stop any older instance.');
   } catch (error) {
     console.warn('Could not load MusicBrainz request interval:', error.message);
   }
@@ -1292,7 +1309,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (data.throttleMs) {
           updateThrottleUI(data.throttleMs);
         }
-      }
+      } else if (res.status === 404) console.warn('Scrobble throttle API returned 404. Wait for the project backend to finish starting and refresh; if it continues, restart this project’s backend and stop any older instance.');
     } catch (err) {
       console.debug('Using default 1000ms throttle');
     }
@@ -1300,12 +1317,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const startupUsername = usernameInput?.value.trim();
   if (startupUsername && (startupConfig.autoLoadScrobbles || startupConfig.autoFetchNewerScrobbles)) {
-    await fetchLocalData(false, 'Automatically loading saved scrobbles…');
+    await fetchLocalData(false, 'Loading previously saved scrobbles…');
     if (startupConfig.autoFetchNewerScrobbles) {
       try {
         const statusResponse = await fetch(`/api/scrobbles/status/${encodeURIComponent(startupUsername)}`);
+        if (statusResponse.status === 404) {
+          setStatus('The backend does not recognize the scrobble status API. Wait for startup to finish and refresh this page. If this continues, restart the backend for this project and close any older instance.', 'active');
+          console.warn('Scrobble status API returned 404. The backend may still be starting or an older backend instance may be serving this page.');
+          return;
+        }
         const status = statusResponse.ok ? await statusResponse.json() : null;
         if (status?.localCount > 0) {
+          setStatus('Saved scrobbles loaded. Now checking Last.fm for newer plays…', 'active');
           await syncNewer();
         } else {
           addActivityLog('ℹ️ Automatic sync skipped because no saved scrobbles exist for this user yet.', 'info');

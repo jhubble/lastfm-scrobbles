@@ -687,7 +687,8 @@ async function loadScrobbles() {
   const loadingMessage = document.getElementById('loadingMessage');
   if (loading) loading.style.display = 'flex';
   if (!username) throw new Error('No username was provided. Return to the dashboard and load a user first.');
-  const cached = sessionStorage.getItem(`lastfm_scrobbles_${username.toLowerCase()}`);
+  let cached = null;
+  try { cached = sessionStorage.getItem(`lastfm_scrobbles_${username.toLowerCase()}`); } catch {}
   if (cached) {
     try { scrobbles = JSON.parse(cached); } catch { scrobbles = []; }
   }
