@@ -205,16 +205,24 @@
   function renderTrackList() {
     const query = key($('trackSearch').value);
     const root = $('trackItems'); root.replaceChildren();
-    const mode = $('trackFilter').value;
+    const selectedFilters = [...document.querySelectorAll('[data-track-filter]:checked')].map(input => input.dataset.trackFilter);
     const items = visibleTrackItems().filter(item => {
       const aliases = item.aliases || [item.credit];
       const hasRule = credits.tracks.some(rule => aliases.some(alias => key(rule.credit) === key(alias)));
-      const hasMappingSuggestion = hasSuggestedArtistMapping(aliases);
-      const hasSuggestion = suggestedSplit(item.credit).length > 1;
-      const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
-        || (mode === 'mapping-suggestion' && hasMappingSuggestion)
-        || (mode === 'suggestion' && hasSuggestion) || (mode === 'override' && Boolean(credits.tracks.find(rule => key(rule.credit) === key(item.credit))?.notCollaboration))
-        || (mode === 'collab-rule' && (hasSuggestion || hasRule));
+      const categories = new Set();
+      for (const alias of aliases) {
+        const rule = credits.tracks.find(value => key(value.credit) === key(alias));
+        const suggested = suggestedSplit(alias);
+        const hasIndicator = suggested.length > 1;
+        if (hasIndicator && !rule) categories.add('needs-review');
+        if (rule && !rule.notCollaboration) categories.add('split-applied');
+        if (rule?.notCollaboration) categories.add('single-artist');
+        const mappedNames = suggested.map(name => window.ScrobbleVariants.resolveArtist(name));
+        if (artistTreatment(alias) === 'mapped group'
+          || (mappedNames.length > 1 && new Set(mappedNames.map(key)).size === 1
+            && mappedNames.some(name => artistTreatment(name) === 'mapped group'))) categories.add('mapped-group');
+      }
+      const matchesMode = !selectedFilters.length || selectedFilters.some(filter => categories.has(filter));
       return matchesMode && (!query || key(item.displayCredit || item.credit).includes(query));
     });
     if (!items.length) { root.innerHTML = '<div class="empty">No matching credits.</div>'; return; }
@@ -341,8 +349,7 @@
       remove.addEventListener('click', removeSplitRule); actions.append(remove);
       return actions;
     };
-    editor.append(label, input);
-    editor.insertBefore(createSplitRuleActions(), label);
+    editor.prepend(createSplitRuleActions(), label, input);
     editor.append(createSplitRuleActions());
   }
   function renderAlbumList() {
@@ -405,7 +412,8 @@
     if (rule) { const remove = document.createElement('button'); remove.className = 'secondary'; remove.textContent = 'Remove album rule'; remove.addEventListener('click', async () => { credits.albums.splice(index, 1); try { await save(); report('Removed album credit rule.'); } catch (error) { report(error.message); } }); editor.append(remove); }
   }
   $('trackSearch').addEventListener('input', renderTrackList); $('albumSearch').addEventListener('input', renderAlbumList);
-  $('trackFilter').addEventListener('change', renderTrackList); $('albumFilter').addEventListener('change', renderAlbumList);
+  document.querySelectorAll('[data-track-filter]').forEach(input => input.addEventListener('change', renderTrackList));
+  $('albumFilter').addEventListener('change', renderAlbumList);
   $('showUnmapped').addEventListener('change', () => { renderTrackList(); renderAlbumList(); });
   $('saveIdentities').addEventListener('click', async () => {
     try { const identities = JSON.parse($('identityRules').value); if (!Array.isArray(identities)) throw new Error('Artist identity rules must be an array.'); credits.artists = identities; await save(); report('Saved artist identity rules.'); }
