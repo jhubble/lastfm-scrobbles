@@ -161,18 +161,28 @@
     if (!isCurrent()) return [];
     return [...albums.values()].filter(item => item.matchingCredit).sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
   }
-  function albumsForAlbumCredit(item, currentAlbum) {
+  async function albumsForAlbumCredit(item, currentAlbum, isCurrent) {
     const currentRule = credits.albums.find(rule => key(rule.album) === key(item.album) && (!rule.artist || key(rule.artist) === key(item.artist)));
     const currentArtists = currentRule
       ? [...(currentRule.primaryArtists || []), ...(currentRule.featuredArtists || [])]
       : [item.artist, ...item.artists.keys()].flatMap(name => window.ScrobbleVariants.splitCredit(name));
     const target = new Set(currentArtists.map(name => key(window.ScrobbleVariants.resolveArtist(name))));
-    return albumItems.filter(candidate => candidate !== currentAlbum && [...target].some(name => {
-      const rule = credits.albums.find(value => key(value.album) === key(candidate.album) && (!value.artist || key(value.artist) === key(candidate.artist)));
-      const artists = rule ? [...(rule.primaryArtists || []), ...(rule.featuredArtists || [])]
-        : [candidate.artist, ...candidate.artists.keys()].flatMap(value => window.ScrobbleVariants.splitCredit(value));
-      return artists.some(value => key(window.ScrobbleVariants.resolveArtist(value)) === name);
-    }));
+    const related = [];
+    const batchSize = 300;
+    for (let start = 0; start < albumItems.length; start += batchSize) {
+      if (!isCurrent()) return [];
+      const end = Math.min(start + batchSize, albumItems.length);
+      for (let i = start; i < end; i++) {
+        const candidate = albumItems[i];
+        if (candidate === currentAlbum) continue;
+        const rule = credits.albums.find(value => key(value.album) === key(candidate.album) && (!value.artist || key(value.artist) === key(candidate.artist)));
+        const artists = rule ? [...(rule.primaryArtists || []), ...(rule.featuredArtists || [])]
+          : [candidate.artist, ...candidate.artists.keys()].flatMap(value => window.ScrobbleVariants.splitCredit(value));
+        if (artists.some(value => target.has(key(window.ScrobbleVariants.resolveArtist(value))))) related.push(candidate);
+      }
+      if (end < albumItems.length) await yieldToBrowser();
+    }
+    return isCurrent() ? related : [];
   }
   function observed() {
     const creditCounts = new Map(), albumMap = new Map();
@@ -208,7 +218,6 @@
     const selectedFilters = [...document.querySelectorAll('[data-track-filter]:checked')].map(input => input.dataset.trackFilter);
     const items = visibleTrackItems().filter(item => {
       const aliases = item.aliases || [item.credit];
-      const hasRule = credits.tracks.some(rule => aliases.some(alias => key(rule.credit) === key(alias)));
       const categories = new Set();
       for (const alias of aliases) {
         const rule = credits.tracks.find(value => key(value.credit) === key(alias));
@@ -227,15 +236,23 @@
     });
     if (!items.length) { root.innerHTML = '<div class="empty">No matching credits.</div>'; return; }
     for (const item of items) {
+      const aliases = item.aliases || [item.credit];
       const rule = credits.tracks.find(value => key(value.credit) === key(item.credit));
       const split = rule?.artists || suggestedSplit(item.credit);
+      const pendingSplits = aliases.filter(alias => suggestedSplit(alias).length > 1
+        && !credits.tracks.some(value => key(value.credit) === key(alias))).length;
       const button = document.createElement('button'); button.className = `item${selectedTrack?.credit === item.credit ? ' active' : ''}`;
       button.innerHTML = '';
       button.append(document.createTextNode(item.displayCredit || item.credit));
       const names = rule?.artists || suggestedSplit(item.credit);
       appendArtistBadge(button, rule?.notCollaboration ? [item.credit] : names, rule?.notCollaboration ? ['single artist'] : []);
-      const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${item.identifiers.size ? `${item.identifiers.size} artist MBID(s) · ` : ''}${rule?.notCollaboration ? 'override: single artist' : rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
-      button.append(detail); button.addEventListener('click', () => { selectedTrack = item; renderTrackList(); renderTrackEditor(item.credit); }); root.append(button);
+      const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${item.identifiers.size ? `${item.identifiers.size} artist MBID(s) · ` : ''}${aliases.length > 1 ? `${pendingSplits} of ${aliases.length} grouped credits still need a split · ` : ''}${rule?.notCollaboration ? 'override: single artist' : rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
+      button.append(detail); button.addEventListener('click', () => {
+        root.querySelector('.item.active')?.classList.remove('active');
+        button.classList.add('active');
+        selectedTrack = item;
+        renderTrackEditor(item.credit);
+      }); root.append(button);
     }
   }
   function renderTrackEditor(credit) {
@@ -377,7 +394,10 @@
       detail.textContent = `${item.artist} · ${item.count} plays · ${item.identifiers.size ? `${item.identifiers.size} album MBID(s) · ` : ''}${rule ? 'custom album credit' : `suggestion by distinct track count: ${suggested}`}`; button.append(detail);
       button.addEventListener('click', () => {
         const selected = item.aliases?.[0] || item;
-        selectedAlbum = selected; renderAlbumList(); renderAlbumEditor(selected.artist, selected.album);
+        root.querySelector('.item.active')?.classList.remove('active');
+        button.classList.add('active');
+        selectedAlbum = selected;
+        renderAlbumEditor(selected.artist, selected.album);
       }); root.append(button);
     }
   }
@@ -390,12 +410,17 @@
     const editor = $('albumEditor'); editor.replaceChildren();
     const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count} scrobbles · ${item.titles.size} tracks · Album rule matches this album under “${artist}”. ${item.identifiers.size ? `Album MBID(s): ${[...item.identifiers].join(', ')}. ` : 'No album MBID is present in these scrobbles. '}Track guests do not need to be added as album artists.`; editor.append(p);
     const titles = document.createElement('p'); titles.textContent = 'Observed tracks and track credits: '; titles.append(document.createTextNode([...item.titles.keys()].slice(0, 15).join(' · ') + (item.titles.size > 15 ? ' …' : ''))); editor.append(titles);
-    void AppTiming.time('Credits page: find albums containing album artists', async () => albumsForAlbumCredit(item, item))
-      .then(relatedAlbums => {
-        if (editor.isConnected && selectedAlbum?.artist === artist && selectedAlbum?.album === album) {
+    const relatedStatus = document.createElement('p'); relatedStatus.className = 'muted';
+    relatedStatus.textContent = 'Finding other albums with this artist…'; editor.append(relatedStatus);
+    setTimeout(() => {
+      const isCurrent = () => editor.isConnected && selectedAlbum?.artist === artist && selectedAlbum?.album === album;
+      void AppTiming.time('Credits page: find albums containing album artists', () => albumsForAlbumCredit(item, item, isCurrent))
+        .then(relatedAlbums => {
+          if (!isCurrent()) return;
+          relatedStatus.remove();
           appendRelated(editor, 'Other albums with this credited artist', relatedAlbums, related => `${related.album} · ${related.artist} · ${related.count} plays · ${related.titles.size} tracks`);
-        }
-      });
+        });
+    }, 0);
     const primaryLabel = document.createElement('label'); primaryLabel.textContent = 'Primary artist(s), one per line'; editor.append(primaryLabel);
     const primary = document.createElement('textarea'); primary.value = (rule?.primaryArtists || suggestedPrimary).join('\n'); editor.append(primary);
     const featuredLabel = document.createElement('label'); featuredLabel.textContent = 'Additional featured artist(s), one per line'; editor.append(featuredLabel);
