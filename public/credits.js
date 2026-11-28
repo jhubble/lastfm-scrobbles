@@ -5,6 +5,42 @@
   const text = value => typeof value === 'string' ? value : String(value?.['#text'] || value?.name || '');
   const key = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
   let saved, credits, tracks = [], trackItems = [], albumItems = [], selectedTrack = null, selectedAlbum = null;
+  const showUnmapped = () => $('showUnmapped').checked;
+  const visibleTrackItems = () => {
+    if (showUnmapped()) return trackItems;
+    const groups = new Map();
+    for (const item of trackItems) {
+      const rule = credits.tracks.find(value => key(value.credit) === key(item.credit));
+      const names = rule?.artists || suggestedSplit(item.credit);
+      const mappedNames = (rule?.notCollaboration ? [item.credit] : names).map(name => window.ScrobbleVariants.resolveArtist(name));
+      const groupKey = mappedNames.map(key).sort().join('\u0000');
+      const group = groups.get(groupKey) || { ...item, count: 0, examples: new Map(), identifiers: new Set(), aliases: [], displayCredit: mappedNames.join(' & ') };
+      group.count += item.count; group.aliases.push(item.credit);
+      for (const [title, count] of item.examples) group.examples.set(title, (group.examples.get(title) || 0) + count);
+      for (const id of item.identifiers) group.identifiers.add(id);
+      groups.set(groupKey, group);
+    }
+    return [...groups.values()].sort((a, b) => b.count - a.count || a.displayCredit.localeCompare(b.displayCredit));
+  };
+  const visibleAlbumItems = () => {
+    if (showUnmapped()) return albumItems;
+    const groups = new Map();
+    for (const item of albumItems) {
+      const artist = window.ScrobbleVariants.resolveArtist(item.artist);
+      const album = window.ScrobbleVariants.resolveAlbum(item.artist, item.album);
+      const groupKey = `${key(artist)}\u0000${key(album)}`;
+      const group = groups.get(groupKey) || { ...item, artist, album, count: 0, titles: new Map(), artists: new Map(), identifiers: new Set(), aliases: [] };
+      group.count += item.count; group.aliases.push(item);
+      for (const [title, count] of item.titles) group.titles.set(title, (group.titles.get(title) || 0) + count);
+      for (const [name, count] of item.artists) {
+        const mapped = window.ScrobbleVariants.resolveArtist(name);
+        group.artists.set(mapped, (group.artists.get(mapped) || 0) + count);
+      }
+      for (const id of item.identifiers) group.identifiers.add(id);
+      groups.set(groupKey, group);
+    }
+    return [...groups.values()].sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
+  };
   const suggestedSplit = credit => {
     const value = String(credit || '');
     const separator = value.includes('&')
@@ -127,13 +163,14 @@
     const query = key($('trackSearch').value);
     const root = $('trackItems'); root.replaceChildren();
     const mode = $('trackFilter').value;
-    const items = trackItems.filter(item => {
-      const hasRule = credits.tracks.some(rule => key(rule.credit) === key(item.credit));
+    const items = visibleTrackItems().filter(item => {
+      const aliases = item.aliases || [item.credit];
+      const hasRule = credits.tracks.some(rule => aliases.some(alias => key(rule.credit) === key(alias)));
       const hasSuggestion = suggestedSplit(item.credit).length > 1;
       const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
         || (mode === 'suggestion' && hasSuggestion) || (mode === 'override' && Boolean(credits.tracks.find(rule => key(rule.credit) === key(item.credit))?.notCollaboration))
         || (mode === 'collab-rule' && (hasSuggestion || hasRule));
-      return matchesMode && (!query || key(item.credit).includes(query));
+      return matchesMode && (!query || key(item.displayCredit || item.credit).includes(query));
     });
     if (!items.length) { root.innerHTML = '<div class="empty">No matching credits.</div>'; return; }
     for (const item of items) {
@@ -141,7 +178,7 @@
       const split = rule?.artists || suggestedSplit(item.credit);
       const button = document.createElement('button'); button.className = `item${selectedTrack?.credit === item.credit ? ' active' : ''}`;
       button.innerHTML = '';
-      button.append(document.createTextNode(item.credit));
+      button.append(document.createTextNode(item.displayCredit || item.credit));
       const detail = document.createElement('small'); detail.textContent = `${item.count.toLocaleString()} scrobbles · ${item.identifiers.size ? `${item.identifiers.size} artist MBID(s) · ` : ''}${rule?.notCollaboration ? 'override: single artist' : rule ? 'custom rule' : split.length > 1 ? `suggested: ${split.join(' / ')}` : 'no collaboration marker'}`;
       button.append(detail); button.addEventListener('click', () => { selectedTrack = item; renderTrackList(); renderTrackEditor(item.credit); }); root.append(button);
     }
@@ -253,7 +290,7 @@
   function renderAlbumList() {
     const query = key($('albumSearch').value); const root = $('albumItems'); root.replaceChildren();
     const mode = $('albumFilter').value;
-    const items = albumItems.filter(item => {
+    const items = visibleAlbumItems().filter(item => {
       const hasRule = credits.albums.some(rule => key(rule.album) === key(item.album) && (!rule.artist || key(rule.artist) === key(item.artist)));
       const hasSuggestion = item.artists.size > 1;
       const matchesMode = mode === 'all' || (mode === 'identifier' && item.identifiers.size > 0) || (mode === 'rule' && hasRule)
@@ -265,10 +302,15 @@
       const rule = credits.albums.find(value => key(value.album) === key(item.album) && (!value.artist || key(value.artist) === key(item.artist)));
       const artists = [...item.artists].sort((a, b) => b[1] - a[1]);
       const suggested = artists.length > 1 ? `${artists[0][0]} (primary?) · ${artists.slice(1).map(([name]) => name).join(', ')}` : artists[0]?.[0] || item.artist;
-      const button = document.createElement('button'); button.className = `item${selectedAlbum?.artist === item.artist && selectedAlbum?.album === item.album ? ' active' : ''}`;
+      const isSelected = item.aliases?.some(alias => alias.artist === selectedAlbum?.artist && alias.album === selectedAlbum?.album)
+        || (selectedAlbum?.artist === item.artist && selectedAlbum?.album === item.album);
+      const button = document.createElement('button'); button.className = `item${isSelected ? ' active' : ''}`;
       button.append(document.createTextNode(item.album)); const detail = document.createElement('small');
       detail.textContent = `${item.artist} · ${item.count} plays · ${item.identifiers.size ? `${item.identifiers.size} album MBID(s) · ` : ''}${rule ? 'custom album credit' : `suggestion by distinct track count: ${suggested}`}`; button.append(detail);
-      button.addEventListener('click', () => { selectedAlbum = item; renderAlbumList(); renderAlbumEditor(item.artist, item.album); }); root.append(button);
+      button.addEventListener('click', () => {
+        const selected = item.aliases?.[0] || item;
+        selectedAlbum = selected; renderAlbumList(); renderAlbumEditor(selected.artist, selected.album);
+      }); root.append(button);
     }
   }
   function renderAlbumEditor(artist, album) {
@@ -299,6 +341,7 @@
   }
   $('trackSearch').addEventListener('input', renderTrackList); $('albumSearch').addEventListener('input', renderAlbumList);
   $('trackFilter').addEventListener('change', renderTrackList); $('albumFilter').addEventListener('change', renderAlbumList);
+  $('showUnmapped').addEventListener('change', () => { renderTrackList(); renderAlbumList(); });
   $('saveIdentities').addEventListener('click', async () => {
     try { const identities = JSON.parse($('identityRules').value); if (!Array.isArray(identities)) throw new Error('Artist identity rules must be an array.'); credits.artists = identities; await save(); report('Saved artist identity rules.'); }
     catch (error) { report(error.message); }
