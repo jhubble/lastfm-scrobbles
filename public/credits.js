@@ -12,7 +12,10 @@
     const response = await fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...saved, credits }) });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || 'Could not save credits.');
-    saved = body.variants; credits = saved.credits; refreshLists();
+    saved = body.variants; credits = saved.credits;
+    renderTrackList(); renderAlbumList();
+    if (selectedTrack) renderTrackEditor(selectedTrack.credit);
+    if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
   }
   async function saveArtistMapping(observedName, canonicalName) {
     const canonical = canonicalName.trim();
@@ -28,7 +31,51 @@
     decisions.artists = decisions.artists.filter(group => ![...(group.variants || [])].some(value => merged.some(name => norm(name) === norm(value))));
     const result = await window.ScrobbleVariants.save(username, groups, decisions);
     saved.groups = result.groups; saved.decisions = result.decisions; credits = result.credits || credits;
-    refreshLists();
+    renderTrackList(); renderAlbumList();
+    if (selectedTrack) renderTrackEditor(selectedTrack.credit);
+    if (selectedAlbum) renderAlbumEditor(selectedAlbum.artist, selectedAlbum.album);
+  }
+  const appendRelated = (parent, label, rows, renderRow) => {
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = `${label}: ${rows.length}`; details.append(summary);
+    if (rows.length) {
+      const list = document.createElement('ul');
+      for (const row of rows) { const li = document.createElement('li'); li.textContent = renderRow(row); list.append(li); }
+      details.append(list);
+    }
+    parent.append(details);
+  };
+  function albumsForTrackCredit(credit) {
+    const artists = new Set(window.ScrobbleVariants.splitCredit(credit).map(name => key(window.ScrobbleVariants.resolveArtist(name))));
+    const albums = new Map();
+    for (const track of tracks) {
+      const trackArtist = text(track.artist), album = text(track.album);
+      if (!album) continue;
+      const mbid = typeof track.album === 'object' ? track.album?.mbid : '';
+      const albumRule = window.ScrobbleVariants.albumCredit(trackArtist, album);
+      const primaryKey = albumRule?.compilation ? 'various artists' : (albumRule?.primaryArtists || [window.ScrobbleVariants.resolveArtist(trackArtist)]).map(name => key(window.ScrobbleVariants.resolveArtist(name))).sort().join('+');
+      const albumKey = mbid ? `mbid:${mbid}` : `${key(window.ScrobbleVariants.resolveAlbum(trackArtist, album))}\u0000${primaryKey}`;
+      const entry = albums.get(albumKey) || { album: window.ScrobbleVariants.resolveAlbum(trackArtist, album), count: 0, titles: new Set(), artists: new Set(), matchingCredit: false };
+      entry.count++; entry.titles.add(text(track.name) || 'Unknown track');
+      for (const name of window.ScrobbleVariants.splitCredit(trackArtist)) entry.artists.add(window.ScrobbleVariants.resolveArtist(name));
+      if (window.ScrobbleVariants.splitCredit(trackArtist).some(name => artists.has(key(window.ScrobbleVariants.resolveArtist(name))))) entry.matchingCredit = true;
+      albums.set(albumKey, entry);
+    }
+    return [...albums.values()].filter(item => item.matchingCredit).sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
+  }
+  function albumsForAlbumCredit(item, currentAlbum) {
+    const currentRule = credits.albums.find(rule => key(rule.album) === key(item.album) && (!rule.artist || key(rule.artist) === key(item.artist)));
+    const currentArtists = currentRule
+      ? [...(currentRule.primaryArtists || []), ...(currentRule.featuredArtists || [])]
+      : [item.artist, ...item.artists.keys()].flatMap(name => window.ScrobbleVariants.splitCredit(name));
+    const target = new Set(currentArtists.map(name => key(window.ScrobbleVariants.resolveArtist(name))));
+    return albumItems.filter(candidate => candidate !== currentAlbum && [...target].some(name => {
+      const rule = credits.albums.find(value => key(value.album) === key(candidate.album) && (!value.artist || key(value.artist) === key(candidate.artist)));
+      const artists = rule ? [...(rule.primaryArtists || []), ...(rule.featuredArtists || [])]
+        : [candidate.artist, ...candidate.artists.keys()].flatMap(value => window.ScrobbleVariants.splitCredit(value));
+      return artists.some(value => key(window.ScrobbleVariants.resolveArtist(value)) === name);
+    }));
   }
   function observed() {
     const creditCounts = new Map(), albumMap = new Map();
@@ -88,6 +135,23 @@
     const editor = $('trackEditor'); editor.replaceChildren();
     const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count.toLocaleString()} scrobbles use this exact artist credit. The rule applies to all of them.${item.identifiers.size ? ` Artist MBID(s): ${[...item.identifiers].join(', ')}` : ' No artist MBID is present in these scrobbles.'}`; editor.append(p);
     const list = document.createElement('p'); list.textContent = 'Tracks using this credit: '; list.append(document.createTextNode([...item.examples.keys()].slice(0, 12).join(' · ') + (item.examples.size > 12 ? ' …' : ''))); editor.append(list);
+    const relatedAlbums = albumsForTrackCredit(credit);
+    const albumDetails = document.createElement('details');
+    const albumSummary = document.createElement('summary'); albumSummary.textContent = `Albums containing this contributor credit: ${relatedAlbums.length}`; albumDetails.append(albumSummary);
+    if (relatedAlbums.length) {
+      const albumList = document.createElement('ul');
+      for (const related of relatedAlbums) {
+        const li = document.createElement('li');
+        const albumTitle = document.createElement('strong'); albumTitle.textContent = `${related.album} · ${related.count} plays`;
+        li.append(albumTitle);
+        const contents = document.createElement('details'); const contentsSummary = document.createElement('summary'); contentsSummary.textContent = `${related.titles.size} tracks · artists: ${[...related.artists].join(', ')}`; contents.append(contentsSummary);
+        const trackList = document.createElement('ul');
+        for (const title of related.titles) { const trackRow = document.createElement('li'); trackRow.textContent = title; trackList.append(trackRow); }
+        contents.append(trackList); li.append(contents); albumList.append(li);
+      }
+      albumDetails.append(albumList);
+    }
+    editor.append(albumDetails);
     const label = document.createElement('label'); label.textContent = 'Contributor names, one per line'; editor.append(label);
     const input = document.createElement('textarea'); input.value = contributors.join('\n'); editor.append(input);
     const mappingHeading = document.createElement('h3'); mappingHeading.textContent = 'Map contributor names and set artist category'; editor.append(mappingHeading);
@@ -178,6 +242,8 @@
     const editor = $('albumEditor'); editor.replaceChildren();
     const p = document.createElement('p'); p.className = 'muted'; p.textContent = `${item.count} scrobbles · ${item.titles.size} tracks · Album rule matches this album under “${artist}”. ${item.identifiers.size ? `Album MBID(s): ${[...item.identifiers].join(', ')}. ` : 'No album MBID is present in these scrobbles. '}Track guests do not need to be added as album artists.`; editor.append(p);
     const titles = document.createElement('p'); titles.textContent = 'Observed tracks and track credits: '; titles.append(document.createTextNode([...item.titles.keys()].slice(0, 15).join(' · ') + (item.titles.size > 15 ? ' …' : ''))); editor.append(titles);
+    const relatedAlbums = albumsForAlbumCredit(item, item);
+    appendRelated(editor, 'Other albums with this credited artist', relatedAlbums, related => `${related.album} · ${related.artist} · ${related.count} plays · ${related.titles.size} tracks`);
     const primaryLabel = document.createElement('label'); primaryLabel.textContent = 'Primary artist(s), one per line'; editor.append(primaryLabel);
     const primary = document.createElement('textarea'); primary.value = (rule?.primaryArtists || suggestedPrimary).join('\n'); editor.append(primary);
     const featuredLabel = document.createElement('label'); featuredLabel.textContent = 'Additional featured artist(s), one per line'; editor.append(featuredLabel);
