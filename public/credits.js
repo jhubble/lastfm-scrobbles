@@ -5,6 +5,7 @@
   const text = value => typeof value === 'string' ? value : String(value?.['#text'] || value?.name || '');
   const key = value => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase();
   let saved, credits, tracks = [], trackItems = [], albumItems = [], selectedTrack = null, selectedAlbum = null;
+  let rawArtistTrackIndexes = new Map(), visibleTracksCache = null, visibleAlbumsCache = null;
   let variantsWriteQueue = Promise.resolve();
   let trackSearchDebounce;
   let suggestedArtistMappingKeys = new Set();
@@ -35,6 +36,7 @@
   const showUnmapped = () => $('showUnmapped').checked;
   const visibleTrackItems = () => {
     if (showUnmapped()) return trackItems;
+    if (visibleTracksCache) return visibleTracksCache;
     const groups = new Map();
     for (const item of trackItems) {
       const rule = credits.tracks.find(value => key(value.credit) === key(item.credit));
@@ -47,10 +49,12 @@
       for (const id of item.identifiers) group.identifiers.add(id);
       groups.set(groupKey, group);
     }
-    return [...groups.values()].sort((a, b) => b.count - a.count || a.displayCredit.localeCompare(b.displayCredit));
+    visibleTracksCache = [...groups.values()].sort((a, b) => b.count - a.count || a.displayCredit.localeCompare(b.displayCredit));
+    return visibleTracksCache;
   };
   const visibleAlbumItems = () => {
     if (showUnmapped()) return albumItems;
+    if (visibleAlbumsCache) return visibleAlbumsCache;
     const groups = new Map();
     for (const item of albumItems) {
       const artist = window.ScrobbleVariants.resolveArtist(item.artist);
@@ -66,7 +70,8 @@
       for (const id of item.identifiers) group.identifiers.add(id);
       groups.set(groupKey, group);
     }
-    return [...groups.values()].sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
+    visibleAlbumsCache = [...groups.values()].sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
+    return visibleAlbumsCache;
   };
   const hasSuggestedArtistMapping = names => names.some(name => suggestedArtistMappingKeys.has(window.ScrobbleVariants.rawKey(name)));
   const refreshSuggestedArtistMappings = () => {
@@ -90,6 +95,8 @@
   async function save() {
     const creditSnapshot = structuredClone(credits);
     window.ScrobbleVariants.setCredits(creditSnapshot);
+    visibleTracksCache = null;
+    visibleAlbumsCache = null;
     return enqueueVariantsWrite(() => AppTiming.time('Credits page: save credit rules', async () => {
       const response = await fetch(`/api/scrobbles/${encodeURIComponent(username)}/variants`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...saved, credits: creditSnapshot }),
@@ -97,7 +104,6 @@
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Could not save credits.');
       saved = body.variants;
-      refreshSuggestedArtistMappings();
       renderTrackList(); renderAlbumList();
     }));
   }
@@ -116,6 +122,8 @@
       decisions.artists = decisions.artists.filter(group => ![...(group.variants || [])].some(value => merged.some(name => norm(name) === norm(value))));
       const result = await window.ScrobbleVariants.save(username, groups, decisions);
       saved.groups = result.groups; saved.decisions = result.decisions;
+      visibleTracksCache = null;
+      visibleAlbumsCache = null;
       refreshSuggestedArtistMappings();
       renderTrackList(); renderAlbumList();
       if (selectedTrack) renderTrackEditor(selectedTrack.credit, selectedTrack);
@@ -137,12 +145,19 @@
   async function albumsForTrackCredit(credit, isCurrent, onProgress) {
     const artists = new Set(window.ScrobbleVariants.splitCredit(credit).map(name => key(window.ScrobbleVariants.resolveArtist(name))));
     const albums = new Map();
+    const candidateIndexes = new Set();
+    for (const [artistKey, indexes] of rawArtistTrackIndexes) {
+      if (window.ScrobbleVariants.splitCredit(artistKey).some(name => artists.has(key(window.ScrobbleVariants.resolveArtist(name))))) {
+        for (const index of indexes) candidateIndexes.add(index);
+      }
+    }
+    const indexes = [...candidateIndexes];
     const batchSize = 1000;
-    for (let start = 0; start < tracks.length; start += batchSize) {
+    for (let start = 0; start < indexes.length; start += batchSize) {
       if (!isCurrent()) return [];
-      const end = Math.min(start + batchSize, tracks.length);
+      const end = Math.min(start + batchSize, indexes.length);
       for (let i = start; i < end; i++) {
-        const track = tracks[i];
+        const track = tracks[indexes[i]];
         const trackArtist = text(track.artist), album = text(track.album);
         if (!album) continue;
         const mbid = typeof track.album === 'object' ? track.album?.mbid : '';
@@ -156,8 +171,8 @@
         if (trackArtists.some(name => artists.has(key(window.ScrobbleVariants.resolveArtist(name))))) entry.matchingCredit = true;
         albums.set(albumKey, entry);
       }
-      onProgress(end, tracks.length);
-      if (end < tracks.length) await yieldToBrowser();
+      onProgress(end, indexes.length);
+      if (end < indexes.length) await yieldToBrowser();
     }
     if (!isCurrent()) return [];
     return [...albums.values()].filter(item => item.matchingCredit).sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
@@ -187,9 +202,15 @@
   }
   function observed() {
     const creditCounts = new Map(), albumMap = new Map();
-    for (const track of tracks) {
+    rawArtistTrackIndexes = new Map();
+    for (let trackIndex = 0; trackIndex < tracks.length; trackIndex++) {
+      const track = tracks[trackIndex];
       const artist = text(track.artist) || 'Unknown artist', album = text(track.album), title = text(track.name) || 'Unknown track';
-      const credit = creditCounts.get(key(artist)) || { credit: artist, count: 0, examples: new Map(), identifiers: new Set() };
+      const artistKey = key(artist);
+      const artistIndexes = rawArtistTrackIndexes.get(artistKey) || [];
+      artistIndexes.push(trackIndex);
+      rawArtistTrackIndexes.set(artistKey, artistIndexes);
+      const credit = creditCounts.get(artistKey) || { credit: artist, count: 0, examples: new Map(), identifiers: new Set() };
       const artistMbid = typeof track.artist === 'object' ? track.artist?.mbid : null;
       if (artistMbid) credit.identifiers.add(artistMbid);
       credit.count++; credit.examples.set(title, (credit.examples.get(title) || 0) + 1); creditCounts.set(key(artist), credit);
@@ -204,6 +225,8 @@
     }
     trackItems = [...creditCounts.values()].sort((a, b) => b.count - a.count || a.credit.localeCompare(b.credit));
     albumItems = [...albumMap.values()].sort((a, b) => b.count - a.count || a.album.localeCompare(b.album));
+    visibleTracksCache = null;
+    visibleAlbumsCache = null;
   }
   async function refreshLists() {
     await AppTiming.time('Credits page: aggregate observed track and album credits', () => observed());
@@ -335,6 +358,8 @@
     }
     const persistRuleInBackground = message => {
       window.ScrobbleVariants.setCredits(credits);
+      visibleTracksCache = null;
+      visibleAlbumsCache = null;
       renderTrackList();
       const updatedGroup = visibleTrackItems().find(group => (group.aliases || [group.credit]).some(alias => key(alias) === key(credit)));
       if (updatedGroup) {
