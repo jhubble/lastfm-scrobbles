@@ -2,6 +2,42 @@
 import fs from 'node:fs/promises';
 import * as cheerio from 'cheerio';
 
+const BASE_URL = 'https://www.last.fm';
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatApiDateText(timestampSec) {
+  const d = new Date(timestampSec * 1000);
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const month = MONTHS_SHORT[d.getUTCMonth()];
+  const year = d.getUTCFullYear();
+  const hours = String(d.getUTCHours()).padStart(2, '0');
+  const minutes = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${day} ${month} ${year}, ${hours}:${minutes}`;
+}
+
+function buildImagesFromSrc(src) {
+  if (!src) return [];
+
+  // Example src in HTML: https://lastfm-img.freetls.fastly.net/i/u/64s/8f3119411e33bacbfd3bc579589f33de.jpg
+  const match = src.match(/^(https?:\/\/[^/]+\/i\/u\/)([^/]+)\/(.+)$/);
+  if (!match) {
+    return [{ size: 'medium', '#text': src }];
+  }
+
+  const [, prefix, , filename] = match;
+  return [
+    { size: 'small', '#text': `${prefix}34s/${filename}` },
+    { size: 'medium', '#text': `${prefix}64s/${filename}` },
+    { size: 'large', '#text': `${prefix}174s/${filename}` },
+    { size: 'extralarge', '#text': `${prefix}300x300/${filename}` },
+  ];
+}
+
+function toAbsoluteUrl(href) {
+  if (!href) return '';
+  return href.startsWith('http') ? href : `${BASE_URL}${href}`;
+}
+
 export function extractScrobblesFromHtml(html, options = {}) {
   const { logger = console } = options;
   const $ = cheerio.load(html);
@@ -9,58 +45,78 @@ export function extractScrobblesFromHtml(html, options = {}) {
 
   logger.log(`Found ${rows.length} chartlist rows in HTML`);
 
-  const scrobbles = [];
+  const recenttracks = [];
 
   rows.each((index, row) => {
     const $row = $(row);
 
-    const track =
-      $row.find('td.chartlist-name a').first().attr('title')?.trim() ||
-      $row.find('td.chartlist-name a').first().text().trim() ||
+    const $trackLink = $row.find('td.chartlist-name a').first();
+    const $artistLink = $row.find('td.chartlist-artist a').first();
+    const $albumLink = $row.find('td.chartlist-image a').first();
+    const $img = $row.find('td.chartlist-image img').first();
+
+    const name =
+      $trackLink.attr('title')?.trim() ||
+      $trackLink.text().trim() ||
       null;
 
-    const artist =
-      $row.find('td.chartlist-artist a').first().attr('title')?.trim() ||
-      $row.find('td.chartlist-artist a').first().text().trim() ||
+    const artistText =
+      $artistLink.attr('title')?.trim() ||
+      $artistLink.text().trim() ||
       null;
 
-    const album =
-      $row.find('td.chartlist-image img').first().attr('alt')?.trim() || null;
+    const albumText =
+      $img.attr('alt')?.trim() ||
+      '';
 
     const rawTimestamp = $row
       .find('form[action$="/library/delete"] input[name="timestamp"]')
-      .attr('value');
-    const timestamp = rawTimestamp ? Number(rawTimestamp) : null;
+      .attr('value')
+      ?.trim() || '';
 
-    const $tsSpan = $row.find('td.chartlist-timestamp span').first();
-    const displayDate = $tsSpan.attr('title')?.trim() || null;
-    const relativeTime = $tsSpan.text().replace(/\s+/g, ' ').trim() || null;
+    const tsNum = Number(rawTimestamp);
+    const hasTimestamp = rawTimestamp !== '' && Number.isFinite(tsNum) && tsNum > 0;
 
-    const lovedState = $row
-      .find('td.chartlist-loved [data-toggle-button-current-state]')
-      .attr('data-toggle-button-current-state');
-
-    if (!artist || !track) {
+    if (!artistText || !name) {
       logger.log(`Skipping row ${index + 1}: missing artist or track`);
       return;
     }
 
-    scrobbles.push({
-      artist,
-      track,
-      album,
-      timestamp: Number.isFinite(timestamp) ? timestamp : null,
-      isoDate: Number.isFinite(timestamp) && timestamp > 0
-        ? new Date(timestamp * 1000).toISOString()
-        : null,
-      displayDate,
-      relativeTime,
-      loved: lovedState === 'loved',
-    });
+    const trackUrl = toAbsoluteUrl($trackLink.attr('href'));
+    const imgSrc = $img.attr('src')?.trim() || '';
+
+    const entry = {
+      artist: {
+        mbid: '',
+        '#text': artistText,
+      },
+      streamable: '0',
+      image: buildImagesFromSrc(imgSrc),
+      mbid: '',
+      album: {
+        mbid: '',
+        '#text': albumText,
+      },
+      name,
+      url: trackUrl,
+    };
+
+    if (hasTimestamp) {
+      entry.date = {
+        uts: String(tsNum),
+        '#text': formatApiDateText(tsNum),
+      };
+    }
+
+    if ($albumLink.attr('href')) {
+      entry.album.url = toAbsoluteUrl($albumLink.attr('href'));
+    }
+
+    recenttracks.push(entry);
   });
 
-  logger.log(`Extracted ${scrobbles.length} scrobbles`);
-  return scrobbles;
+  logger.log(`Extracted ${recenttracks.length} API-formatted scrobbles`);
+  return recenttracks;
 }
 
 export async function parseScrobblesFile(filePath, options = {}) {
@@ -73,6 +129,6 @@ export async function parseScrobblesFile(filePath, options = {}) {
 // Run directly: node parse-scrobbles.js pg1.html
 if (import.meta.url === `file://${process.argv[1]}`) {
   const inputFile = process.argv[2] || 'pg1.html';
-  const scrobbles = await parseScrobblesFile(inputFile);
-  console.log(JSON.stringify(scrobbles, null, 2));
+  const tracks = await parseScrobblesFile(inputFile);
+  console.log(JSON.stringify({ recenttracks: { track: tracks } }, null, 2));
 }
