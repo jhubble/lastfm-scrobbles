@@ -5,6 +5,15 @@ import * as cheerio from 'cheerio';
 const BASE_URL = 'https://www.last.fm';
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+export const stderrLogger = {
+  log: (...args) => {
+    const line = args
+      .map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg)))
+      .join(' ');
+    process.stderr.write(`${line}\n`);
+  },
+};
+
 function formatApiDateText(timestampSec) {
   const d = new Date(timestampSec * 1000);
   const day = String(d.getUTCDate()).padStart(2, '0');
@@ -18,7 +27,6 @@ function formatApiDateText(timestampSec) {
 function buildImagesFromSrc(src) {
   if (!src) return [];
 
-  // Example src in HTML: https://lastfm-img.freetls.fastly.net/i/u/64s/8f3119411e33bacbfd3bc579589f33de.jpg
   const match = src.match(/^(https?:\/\/[^/]+\/i\/u\/)([^/]+)\/(.+)$/);
   if (!match) {
     return [{ size: 'medium', '#text': src }];
@@ -38,14 +46,23 @@ function toAbsoluteUrl(href) {
   return href.startsWith('http') ? href : `${BASE_URL}${href}`;
 }
 
+function getScrobbleTimestamp(entry) {
+  const uts = Number(entry?.date?.uts);
+  return Number.isFinite(uts) && uts > 0 ? uts : 0;
+}
+
+export function sortScrobblesOldestToNewest(tracks) {
+  return [...tracks].sort((a, b) => getScrobbleTimestamp(a) - getScrobbleTimestamp(b));
+}
+
 export function extractScrobblesFromHtml(html, options = {}) {
-  const { logger = console } = options;
+  const { logger = stderrLogger } = options;
   const $ = cheerio.load(html);
   const rows = $('tr.chartlist-row');
 
   logger.log(`Found ${rows.length} chartlist rows in HTML`);
 
-  const recenttracks = [];
+  const tracks = [];
 
   rows.each((index, row) => {
     const $row = $(row);
@@ -112,23 +129,44 @@ export function extractScrobblesFromHtml(html, options = {}) {
       entry.album.url = toAbsoluteUrl($albumLink.attr('href'));
     }
 
-    recenttracks.push(entry);
+    tracks.push(entry);
   });
 
-  logger.log(`Extracted ${recenttracks.length} API-formatted scrobbles`);
-  return recenttracks;
+  logger.log(`Extracted ${tracks.length} API-formatted scrobbles`);
+  return tracks;
 }
 
 export async function parseScrobblesFile(filePath, options = {}) {
-  const { logger = console } = options;
+  const { logger = stderrLogger } = options;
   logger.log(`Reading HTML file: ${filePath}`);
   const html = await fs.readFile(filePath, 'utf8');
   return extractScrobblesFromHtml(html, { logger });
 }
 
-// Run directly: node parse-scrobbles.js pg1.html
+export async function parseScrobblesFiles(filePaths, options = {}) {
+  const { logger = stderrLogger } = options;
+  const combined = [];
+
+  for (const filePath of filePaths) {
+    const fileTracks = await parseScrobblesFile(filePath, { logger });
+    combined.push(...fileTracks);
+  }
+
+  const sorted = sortScrobblesOldestToNewest(combined);
+  logger.log(
+    `Total combined scrobbles across ${filePaths.length} file(s): ${sorted.length} (sorted oldest to newest)`
+  );
+  return sorted;
+}
+
+// Run directly: node parse-scrobbles.js pg1.html pg2.html > scrobbles.json
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const inputFile = process.argv[2] || 'pg1.html';
-  const tracks = await parseScrobblesFile(inputFile);
-  console.log(JSON.stringify({ recenttracks: { track: tracks } }, null, 2));
+  const inputFiles = process.argv.slice(2);
+  if (!inputFiles.length) {
+    stderrLogger.log('Usage: node parse-scrobbles.js <file1.html> [file2.html ...]');
+    process.exit(1);
+  }
+
+  const allScrobbles = await parseScrobblesFiles(inputFiles, { logger: stderrLogger });
+  process.stdout.write(`${JSON.stringify(allScrobbles, null, 2)}\n`);
 }
