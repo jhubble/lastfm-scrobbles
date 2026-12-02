@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { loadPreprocessingRules, savePreprocessingRules, detectAudiobookLayouts, preprocessScrobbles } from './preprocessing.js';
 import { processScrobbles as normalizeScrobbles, normalizeScrobbleItems } from './normalizeScrobbles.js';
+import { getRecentScrobbles } from './lastfm-fetch.js';
 import {
   initMusicBrainz,
   getMusicBrainzStatus,
@@ -32,6 +33,7 @@ const DEFAULT_MAX_RETRIES = 3;
 const PORT = parseInt(process.env.PORT, 10) || 3000;
 const FALLBACK_PORT = 3001;
 const API_KEY = process.env.LASTFM_API_KEY;
+const BROWSER_FETCH_LAST_FM = String(process.env.BROWSER_FETCH_LAST_FM || '').toLowerCase() === 'true';
 const BASE_URL = 'http://ws.audioscrobbler.com/2.0/';
 const DATA_DIR = path.join(__dirname, 'data');
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -928,38 +930,80 @@ app.post('/api/scrobbles/sync', async (req, res) => {
       (latest, track) => Math.max(latest, Number(track.date?.uts || 0)),
       0,
     );
+    const nowUts = Math.floor(Date.now() / 1000);
+    const sinceIso = latestStoredUts > 0 ? new Date(latestStoredUts * 1000).toISOString() : 'beginning';
+    const nowIso = new Date(nowUts * 1000).toISOString();
     const newTracks = [];
-    const effectiveThrottle = typeof throttleMs === 'number' && throttleMs >= 100
-      ? throttleMs
-      : currentLastFmThrottleMs;
-    let page = 1;
-    let totalPages = 1;
-    let reachedExistingTrack = false;
+    let pagesFetched = 0;
 
-    do {
-      const pageData = await fetchLastFmPage(key, page, 200, {
-        throttleMs: effectiveThrottle,
-        maxRetries: DEFAULT_MAX_RETRIES,
+    if (BROWSER_FETCH_LAST_FM) {
+      const days = latestStoredUts > 0
+        ? Math.max(1, Math.ceil((nowUts - latestStoredUts) / 86400))
+        : 3;
+      logger.info('ScrobbleSync', `[${key}] Using lastfm-fetch (BROWSER_FETCH_LAST_FM=true)`, {
+        fetcher: 'lastfm-fetch',
+        sinceTimestamp: latestStoredUts || null,
+        timeRange: `${sinceIso} -> ${nowIso}`,
+        days,
       });
-      totalPages = parseInt(pageData?.['@attr']?.totalPages || '1', 10);
-      for (const track of extractTracks(pageData)) {
-        if (Number(track.date.uts) > latestStoredUts) {
-          newTracks.push(track);
-        } else {
-          reachedExistingTrack = true;
-          break;
+
+      const fetched = await getRecentScrobbles(key, days, {
+        sinceTimestamp: latestStoredUts > 0 ? latestStoredUts : null,
+      });
+      for (const scrobble of fetched) {
+        if (Number(scrobble.timestamp) > latestStoredUts) {
+          newTracks.push({
+            name: scrobble.track,
+            artist: { '#text': scrobble.artist },
+            album: { '#text': scrobble.album || '' },
+            date: {
+              uts: String(scrobble.timestamp),
+              '#text': scrobble.date,
+            },
+          });
         }
       }
-      page += 1;
-    } while (page <= totalPages && !reachedExistingTrack);
+    } else {
+      logger.info('ScrobbleSync', `[${key}] Using Last.fm API (BROWSER_FETCH_LAST_FM=false)`, {
+        fetcher: 'lastfm-api',
+        sinceTimestamp: latestStoredUts || null,
+        timeRange: `${sinceIso} -> ${nowIso}`,
+      });
+
+      const effectiveThrottle = typeof throttleMs === 'number' && throttleMs >= 100
+        ? throttleMs
+        : currentLastFmThrottleMs;
+      let page = 1;
+      let totalPages = 1;
+      let reachedExistingTrack = false;
+
+      do {
+        const pageData = await fetchLastFmPage(key, page, 200, {
+          throttleMs: effectiveThrottle,
+          maxRetries: DEFAULT_MAX_RETRIES,
+        });
+        totalPages = parseInt(pageData?.['@attr']?.totalPages || '1', 10);
+        for (const track of extractTracks(pageData)) {
+          if (Number(track.date.uts) > latestStoredUts) {
+            newTracks.push(track);
+          } else {
+            reachedExistingTrack = true;
+            break;
+          }
+        }
+        page += 1;
+      } while (page <= totalPages && !reachedExistingTrack);
+      pagesFetched = page - 1;
+    }
 
     const combined = newTracks.length > 0
       ? await saveScrobbles(key, localScrobbles.concat(newTracks))
       : localScrobbles;
     logger.info('ScrobbleSync', `[${key}] Sync finished`, {
+      fetcher: BROWSER_FETCH_LAST_FM ? 'lastfm-fetch' : 'lastfm-api',
       added: newTracks.length,
       total: combined.length,
-      pagesFetched: page - 1,
+      pagesFetched,
     });
     return res.json({ added: newTracks.length, total: combined.length });
   } catch (err) {
