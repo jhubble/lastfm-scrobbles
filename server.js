@@ -6,7 +6,6 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { loadPreprocessingRules, savePreprocessingRules, detectAudiobookLayouts, preprocessScrobbles } from './preprocessing.js';
 import { processScrobbles as normalizeScrobbles, normalizeScrobbleItems } from './normalizeScrobbles.js';
-import { getRecentScrobbles } from './lastfm-fetch.js';
 import {
   initMusicBrainz,
   getMusicBrainzStatus,
@@ -937,32 +936,7 @@ app.post('/api/scrobbles/sync', async (req, res) => {
     let pagesFetched = 0;
 
     if (BROWSER_FETCH_LAST_FM) {
-      const days = latestStoredUts > 0
-        ? Math.max(1, Math.ceil((nowUts - latestStoredUts) / 86400))
-        : 3;
-      logger.info('ScrobbleSync', `[${key}] Using lastfm-fetch (BROWSER_FETCH_LAST_FM=true)`, {
-        fetcher: 'lastfm-fetch',
-        sinceTimestamp: latestStoredUts || null,
-        timeRange: `${sinceIso} -> ${nowIso}`,
-        days,
-      });
-
-      const fetched = await getRecentScrobbles(key, days, {
-        sinceTimestamp: latestStoredUts > 0 ? latestStoredUts : null,
-      });
-      for (const scrobble of fetched) {
-        if (Number(scrobble.timestamp) > latestStoredUts) {
-          newTracks.push({
-            name: scrobble.track,
-            artist: { '#text': scrobble.artist },
-            album: { '#text': scrobble.album || '' },
-            date: {
-              uts: String(scrobble.timestamp),
-              '#text': scrobble.date,
-            },
-          });
-        }
-      }
+	    logger.info('BROWSER_FETCH_LAST_FM not supported. Please manually download html from listing and run parse-scrobble.js');
     } else {
       logger.info('ScrobbleSync', `[${key}] Using Last.fm API (BROWSER_FETCH_LAST_FM=false)`, {
         fetcher: 'lastfm-api',

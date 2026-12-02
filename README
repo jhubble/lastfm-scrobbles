@@ -13,3 +13,6 @@ npm start
 # Access in a browser on localhost:3000
 
 # Enter last.fm user id and click button to download
+
+# parse-scrobble.js *.html scrobbles.json
+Script to read html files saved from last.fm and merge into scrobbles
