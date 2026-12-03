@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { loadPreprocessingRules, savePreprocessingRules, detectAudiobookLayouts, preprocessScrobbles } from './preprocessing.js';
 import { processScrobbles as normalizeScrobbles, normalizeScrobbleItems } from './normalizeScrobbles.js';
+import { DEFAULT_TRACK_MAP_PATH, clearTrackMapCache } from './trackMapRules.js';
 import {
   initMusicBrainz,
   getMusicBrainzStatus,
@@ -230,6 +231,40 @@ app.put('/api/normalization/config', async (req, res) => {
     return res.json({ config });
   } catch (err) { return res.status(400).json({ error: `Invalid normalization config: ${err.message}` }); }
 });
+app.get('/api/normalization/track-map', async (req, res) => {
+  try {
+    const raw = await fs.readFile(DEFAULT_TRACK_MAP_PATH, 'utf8');
+    return res.json(JSON.parse(raw));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return res.json({});
+    return res.status(500).json({ error: `Could not read track map: ${err.message}` });
+  }
+});
+app.put('/api/normalization/track-map', async (req, res) => {
+  const trackMap = req.body?.trackMap;
+  if (!trackMap || typeof trackMap !== 'object' || Array.isArray(trackMap)) {
+    return res.status(400).json({ error: 'Track map must be a JSON object.' });
+  }
+  try {
+    if (trackMap.strip && typeof trackMap.strip === 'object') {
+      for (const patterns of Object.values(trackMap.strip)) {
+        if (!Array.isArray(patterns)) throw new Error('strip entries must be arrays of regex strings.');
+        for (const pattern of patterns) {
+          if (typeof pattern !== 'string') throw new Error('strip patterns must be strings.');
+          new RegExp(pattern, 'i');
+        }
+      }
+    }
+    const temporary = `${DEFAULT_TRACK_MAP_PATH}.${randomUUID()}.tmp`;
+    await fs.writeFile(temporary, JSON.stringify(trackMap, null, 2));
+    await fs.rename(temporary, DEFAULT_TRACK_MAP_PATH);
+    clearTrackMapCache();
+    await rebuildAllCompactScrobbles();
+    return res.json({ trackMap });
+  } catch (err) {
+    return res.status(400).json({ error: `Invalid track map: ${err.message}` });
+  }
+});
 app.post('/api/scrobbles/:username/normalization-preview', async (req, res) => {
   try {
     const [items, savedConfig] = await Promise.all([
@@ -415,13 +450,43 @@ async function saveCompactScrobbles(username, scrobbles) {
   });
 }
 
-async function rebuildAllCompactScrobbles() {
+async function getLatestMtimeMs(paths) {
+  let latest = 0;
+  for (const filePath of paths) {
+    try {
+      const stats = await fs.stat(filePath);
+      if (stats.mtimeMs > latest) latest = stats.mtimeMs;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+  }
+  return latest;
+}
+
+async function rebuildAllCompactScrobbles({ onlyIfStale = false } = {}) {
   const files = await fs.readdir(DATA_DIR);
   const sourceFiles = files.filter(file => file.endsWith('_scrobbles.json'));
+  const rulesMtimeMs = onlyIfStale
+    ? await getLatestMtimeMs([NORMALIZATION_CONFIG_PATH, DEFAULT_TRACK_MAP_PATH])
+    : 0;
   for (const file of sourceFiles) {
     const username = file.slice(0, -'_scrobbles.json'.length);
+    const sourcePath = path.join(DATA_DIR, file);
+    if (onlyIfStale) {
+      try {
+        const [sourceStat, compactStat] = await Promise.all([
+          fs.stat(sourcePath),
+          fs.stat(getCompactDataFilePath(username)),
+        ]);
+        if (compactStat.mtimeMs >= Math.max(sourceStat.mtimeMs, rulesMtimeMs)) {
+          continue;
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+    }
     try {
-      const scrobbles = JSON.parse(await fs.readFile(path.join(DATA_DIR, file), 'utf8'));
+      const scrobbles = JSON.parse(await fs.readFile(sourcePath, 'utf8'));
       if (!Array.isArray(scrobbles)) throw new Error('Scrobble source must be a JSON array.');
       await saveCompactScrobbles(username, scrobbles);
     } catch (err) {
@@ -440,8 +505,9 @@ async function loadAnalysisScrobbles(username) {
   }
 }
 
-// Upgrade existing compact caches with the active normalization rules.
-await rebuildAllCompactScrobbles();
+// Upgrade existing compact caches only if source scrobbles or normalization rules changed.
+await rebuildAllCompactScrobbles({ onlyIfStale: true });
+logger.info('Server', 'Backend startup complete and ready for UI');
 
 // Read download progress metadata
 async function loadDownloadProgress(username) {

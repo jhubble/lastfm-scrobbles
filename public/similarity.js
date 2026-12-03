@@ -246,18 +246,17 @@ async function loadPage() {
 
 document.getElementById('rerenderList').addEventListener('click', async event => {
   const button = event.currentTarget;
-  button.disabled = true;
   status.textContent = 'Refreshing the similarity sections…';
-  try {
-    activeVariants = await window.ScrobbleVariants.load(username);
-    renderCandidates(window.ScrobbleVariants.detect(window.__similarityScrobbles), activeVariants);
-    document.getElementById('dirtyNotice').hidden = true;
-    status.textContent = 'Similarity sections refreshed.';
-  } catch (error) {
-    status.textContent = `Could not refresh the list: ${error.message}`;
-  } finally {
-    button.disabled = false;
-  }
+  await window.withButtonSpinner(button, async () => {
+    try {
+      activeVariants = await window.ScrobbleVariants.load(username);
+      renderCandidates(window.ScrobbleVariants.detect(window.__similarityScrobbles), activeVariants);
+      document.getElementById('dirtyNotice').hidden = true;
+      status.textContent = 'Similarity sections refreshed.';
+    } catch (error) {
+      status.textContent = `Could not refresh the list: ${error.message}`;
+    }
+  });
 });
 
 loadPage().catch(error => { status.textContent = error.message; });

@@ -14,7 +14,48 @@
 </head><body><main>
   <a id="back">← Back to dashboard</a><h1>Scrobble normalization rules</h1>
   <p class="muted">Edit the shared rules config and preview how it groups this account’s saved small scrobble JSON. Changes affect normalization previews only; the saved source scrobbles are unchanged.</p>
-  <section class="card"><div class="row"><button id="preview">Preview impact</button><button class="secondary" id="save">Save rules</button><span id="status" class="muted">Loading…</span></div><p class="muted">Config is JSON. Invalid regular expressions and malformed rule lists are rejected when saving.</p><textarea id="config" spellcheck="false" aria-label="Normalization config JSON"></textarea></section>
+  <section class="card">
+    <div class="row">
+      <button id="preview">Preview impact</button>
+      <button class="secondary" id="save">Save rules</button>
+      <span id="status" class="muted">Loading…</span>
+    </div>
+    <p class="muted">Config is JSON. Invalid regular expressions and malformed rule lists are rejected when saving.</p>
+    <textarea id="config" spellcheck="false" aria-label="Normalization config JSON"></textarea>
+    <details style="margin-top:12px">
+      <summary style="cursor:pointer;font-weight:600">What these options do</summary>
+      <ul class="muted" style="line-height:1.6;margin-top:8px">
+        <li><code>stripPunctuation</code>: removes punctuation characters when building grouping keys.</li>
+        <li><code>lowercaseNormalization</code>: lowercases artist, track, and album names for grouping.</li>
+        <li><code>normalizeAmpersands</code>: replaces <code>" and "</code> with <code>" &amp; "</code>.</li>
+        <li><code>stripFeaturingArtists</code>: strips trailing <code>feat.</code> / <code>featuring</code> / <code>ft.</code> credits.</li>
+        <li><code>minScrobbleThreshold</code>: minimum play count required for a normalized group to be kept.</li>
+        <li><code>removeTokens</code>: strips edition/version words (e.g. <code>remastered</code>, <code>live</code>, <code>deluxe edition</code>) and optional trailing 4-digit years.</li>
+        <li><code>removeVideoTags</code>: strips video platform tags (e.g. <code>official music video</code>, <code>lyric video</code>, <code>hd</code>).</li>
+        <li><code>removePatterns</code>: custom case-insensitive regular expressions to strip from titles.</li>
+        <li><code>ignoreArtists</code>: artist names to exclude completely from normalized output.</li>
+        <li><code>artistAliases</code> / <code>trackAliases</code> / <code>albumAliases</code>: exact normalized-key-to-canonical-name overrides.</li>
+      </ul>
+    </details>
+  </section>
+  <section class="card">
+    <h2>Track map (<code>trackMap.json</code>)</h2>
+    <div class="row">
+      <button class="secondary" id="saveTrackMap">Save track map</button>
+      <span id="trackMapStatus" class="muted">Loading…</span>
+    </div>
+    <p class="muted">Legacy mapping and audiobook exclusion rules. Saving rebuilds compact scrobbles.</p>
+    <textarea id="trackMap" spellcheck="false" aria-label="Track map JSON"></textarea>
+    <details style="margin-top:12px">
+      <summary style="cursor:pointer;font-weight:600">What track map sections do</summary>
+      <ul class="muted" style="line-height:1.6;margin-top:8px">
+        <li><code>strip</code>: case-insensitive regexes removed from <code>artist</code>, <code>album</code>, or <code>track</code> before other rules.</li>
+        <li><code>modify</code>: exact string replacements (<code>all</code> applies to artist/album/track; <code>tracks</code> applies to track names).</li>
+        <li><code>excludeArtists</code> / <code>excludeAlbums</code> / <code>excludeArtistAlbums</code> / <code>excludeAlbumTracks</code> / <code>excludeTracks</code>: matching scrobbles are retained and automatically classified as <strong>audiobooks</strong>.</li>
+        <li><code>change</code>: conditional artist/album/track rewrite rules (supports <code>multiple</code> + <code>replace</code> and <code>$current</code>, <code>$artist</code>, <code>$album</code>, <code>$track</code> macros).</li>
+      </ul>
+    </details>
+  </section>
   <section class="card"><h2>Impact</h2><div id="stats" class="stats muted">Run a preview to see the effect.</div></section>
   <section class="card"><h2>Groups with merged metadata variations</h2><p class="muted">Suggested canonical is the exact metadata variant with the most scrobbles; ties use the earliest scrobble. Search matches canonical and observed names.</p><input id="search" type="search" placeholder="Search artist, track, or album" style="width:100%;box-sizing:border-box;padding:10px;background:#151518;color:#eee;border:1px solid #55555f;border-radius:5px;margin-bottom:12px"><p id="resultCount" class="muted"></p><div class="scroll"><table><thead><tr><th>Suggested canonical artist / track / album</th><th>Plays</th><th>Variants</th><th>Observed values · scrobbles</th></tr></thead><tbody id="examples"></tbody></table></div><button class="secondary" id="showMore" style="display:none;margin-top:12px">Show more</button></section>
-</main><script src="normalization.js"></script></body></html>
+</main><script src="button-spinner.js"></script><script src="normalization.js"></script></body></html>

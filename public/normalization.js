@@ -1,6 +1,8 @@
 const username = new URLSearchParams(location.search).get('username') || '';
 const editor = document.getElementById('config');
 const status = document.getElementById('status');
+const trackMapEditor = document.getElementById('trackMap');
+const trackMapStatus = document.getElementById('trackMapStatus');
 let currentExamples = [];
 let visibleCount = 100;
 document.getElementById('back').href = `/?username=${encodeURIComponent(username)}`;
@@ -16,6 +18,21 @@ async function loadConfig() {
   const config = await request('/api/normalization/config');
   editor.value = JSON.stringify(config, null, 2);
   status.textContent = 'Rules loaded.';
+}
+async function loadTrackMap() {
+  const trackMap = await request('/api/normalization/track-map');
+  trackMapEditor.value = JSON.stringify(trackMap, null, 2);
+  trackMapStatus.textContent = 'Track map loaded.';
+}
+async function saveTrackMap() {
+  let trackMap;
+  try { trackMap = JSON.parse(trackMapEditor.value); } catch (error) { throw new Error(`Track map JSON is invalid: ${error.message}`); }
+  const result = await request('/api/normalization/track-map', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trackMap }),
+  });
+  trackMapEditor.value = JSON.stringify(result.trackMap, null, 2);
 }
 async function saveConfig() {
   let config;
@@ -57,8 +74,29 @@ function renderExamples() {
   document.getElementById('resultCount').textContent = `Showing ${Math.min(visibleCount, matching.length).toLocaleString()} of ${matching.length.toLocaleString()} matching groups`;
   const more = document.getElementById('showMore'); more.style.display = matching.length > visibleCount ? '' : 'none';
 }
-document.getElementById('save').addEventListener('click', async () => { try { status.textContent = 'Saving…'; await saveConfig(); status.textContent = 'Rules saved.'; } catch (error) { status.textContent = error.message; } });
-document.getElementById('preview').addEventListener('click', async () => { try { status.textContent = 'Calculating preview…'; await preview(); } catch (error) { status.textContent = error.message; } });
+document.getElementById('save').addEventListener('click', async event => {
+  await window.withButtonSpinner(event.currentTarget, async () => {
+    try { status.textContent = 'Saving…'; await saveConfig(); status.textContent = 'Rules saved.'; } catch (error) { status.textContent = error.message; }
+  });
+});
+document.getElementById('preview').addEventListener('click', async event => {
+  await window.withButtonSpinner(event.currentTarget, async () => {
+    try { status.textContent = 'Calculating preview…'; await preview(); } catch (error) { status.textContent = error.message; }
+  });
+});
+document.getElementById('saveTrackMap').addEventListener('click', async event => {
+  await window.withButtonSpinner(event.currentTarget, async () => {
+    try {
+      trackMapStatus.textContent = 'Saving and rebuilding…';
+      await saveTrackMap();
+      trackMapStatus.textContent = 'Track map saved.';
+      if (username) await preview();
+    } catch (error) {
+      trackMapStatus.textContent = error.message;
+    }
+  });
+});
 document.getElementById('search').addEventListener('input', () => { visibleCount = 100; renderExamples(); });
 document.getElementById('showMore').addEventListener('click', () => { visibleCount += 100; renderExamples(); });
 loadConfig().then(preview).catch(error => { status.textContent = error.message; });
+loadTrackMap().catch(error => { trackMapStatus.textContent = error.message; });

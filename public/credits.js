@@ -325,7 +325,7 @@
     const label = document.createElement('label'); label.textContent = 'Contributor names, one per line';
     const input = document.createElement('textarea'); input.value = contributors.join('\n');
     const mappingHeading = document.createElement('h3'); mappingHeading.textContent = 'Map contributor names and set artist category'; editor.append(mappingHeading);
-    const mappingNames = rule?.notCollaboration ? [credit] : suggestedSplit(credit);
+    const mappingNames = rule?.notCollaboration ? [credit] : contributors;
     for (const contributor of [...new Set(mappingNames.length ? mappingNames : contributors)]) {
       const block = document.createElement('div'); block.className = 'card';
       const observedName = contributor;
@@ -337,10 +337,10 @@
       block.append(variantSummary);
       const canonicalInput = document.createElement('input'); canonicalInput.type = 'text'; canonicalInput.value = resolvedName; block.append(canonicalInput);
       const mapButton = document.createElement('button'); mapButton.className = 'secondary'; mapButton.textContent = 'Save artist name mapping';
-      mapButton.addEventListener('click', async () => {
+      mapButton.addEventListener('click', event => window.withButtonSpinner(event.currentTarget, async () => {
         try { await saveArtistMapping(observedName, canonicalInput.value); report(`Mapped “${observedName}” to “${canonicalInput.value.trim()}”.`); }
         catch (error) { report(error.message); }
-      }); block.append(mapButton);
+      })); block.append(mapButton);
       const categoryLabel = document.createElement('label'); categoryLabel.textContent = `Listening category for ${resolvedName}`; block.append(categoryLabel);
       const category = document.createElement('select');
       const override = window.ScrobbleCategories.entityOverride('artist', '', resolvedName);
@@ -401,15 +401,15 @@
       const actions = document.createElement('div'); actions.className = 'split-rule-actions';
       const groupLabel = targetCredits.length > 1 ? ` (${targetCredits.length} grouped credits)` : '';
       const saveButton = document.createElement('button'); saveButton.textContent = `${hasTrackRule ? 'Update split rule' : 'Save suggested split'}${groupLabel}`;
-      saveButton.addEventListener('click', saveSplitRule); actions.append(saveButton);
+      saveButton.addEventListener('click', event => window.withButtonSpinner(event.currentTarget, saveSplitRule)); actions.append(saveButton);
       const singleArtistButton = document.createElement('button'); singleArtistButton.className = 'secondary';
       singleArtistButton.textContent = `Mark as not a collaboration${groupLabel}`;
       singleArtistButton.disabled = allSingleArtist;
-      singleArtistButton.addEventListener('click', markSingleArtist); actions.append(singleArtistButton);
+      singleArtistButton.addEventListener('click', event => window.withButtonSpinner(event.currentTarget, markSingleArtist)); actions.append(singleArtistButton);
       const remove = document.createElement('button'); remove.className = 'secondary';
       remove.textContent = `${matchingRules.some(value => value.notCollaboration) ? 'Remove single-artist override' : 'Remove split rule'}${groupLabel}`;
       remove.disabled = !hasTrackRule;
-      remove.addEventListener('click', removeSplitRule); actions.append(remove);
+      remove.addEventListener('click', event => window.withButtonSpinner(event.currentTarget, removeSplitRule)); actions.append(remove);
       return actions;
     };
     editor.prepend(createSplitRuleActions(), label, input);
@@ -492,9 +492,11 @@
   document.querySelectorAll('[data-track-filter]').forEach(input => input.addEventListener('change', renderTrackList));
   $('albumFilter').addEventListener('change', renderAlbumList);
   $('showUnmapped').addEventListener('change', () => { renderTrackList(); renderAlbumList(); });
-  $('saveIdentities').addEventListener('click', async () => {
-    try { const identities = JSON.parse($('identityRules').value); if (!Array.isArray(identities)) throw new Error('Artist identity rules must be an array.'); credits.artists = identities; await save(); report('Saved artist identity rules.'); }
-    catch (error) { report(error.message); }
+  $('saveIdentities').addEventListener('click', async event => {
+    await window.withButtonSpinner(event.currentTarget, async () => {
+      try { const identities = JSON.parse($('identityRules').value); if (!Array.isArray(identities)) throw new Error('Artist identity rules must be an array.'); credits.artists = identities; await save(); report('Saved artist identity rules.'); }
+      catch (error) { report(error.message); }
+    });
   });
   (async () => {
     return AppTiming.time('Credits page: initial read and process scrobbles', async () => {

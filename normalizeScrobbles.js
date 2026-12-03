@@ -1,3 +1,5 @@
+import { getDefaultTrackMapNormalizer } from './trackMapRules.js';
+
 /**
  * Normalizes text strings using config-driven rules, diacritic folding,
  * token removal, and regular expression patterns.
@@ -72,6 +74,7 @@ export function cleanText(text, config, type = 'general') {
 export function processScrobbles(items, config) {
   const groupedMap = new Map();
   const ignoredArtists = new Set(config.ignoreArtists || []);
+  const applyTrackMap = getDefaultTrackMapNormalizer();
 
   items.forEach((item) => {
     const rawArtist = item.artist?.['#text'] || '';
@@ -83,10 +86,15 @@ export function processScrobbles(items, config) {
       return;
     }
 
+    const mapped = applyTrackMap(rawArtist, rawAlbum, rawTrack);
+    if (ignoredArtists.has(mapped.artist)) {
+      return;
+    }
+
     // Generate normalized signature keys
-    const normArtist = cleanText(rawArtist, config, 'artist');
-    const normTrack = cleanText(rawTrack, config, 'track');
-    const normAlbum = cleanText(rawAlbum, config, 'album');
+    const normArtist = cleanText(mapped.artist, config, 'artist');
+    const normTrack = cleanText(mapped.track, config, 'track');
+    const normAlbum = cleanText(mapped.album, config, 'album');
 
     // Composite unique signature for deduplication grouping
     const signature = `${normArtist}___${normTrack}___${normAlbum}`;
@@ -116,12 +124,12 @@ export function processScrobbles(items, config) {
 
     // Retain distinct raw metadata variations for tracking/auditing
     const variationKey = JSON.stringify({
-      artist: rawArtist,
-      track: rawTrack,
-      album: rawAlbum
+      artist: mapped.artist,
+      track: mapped.track,
+      album: mapped.album
     });
     const variation = group.variationsFound.get(variationKey) || {
-      artist: rawArtist, track: rawTrack, album: rawAlbum, scrobbleCount: 0,
+      artist: mapped.artist, track: mapped.track, album: mapped.album, scrobbleCount: 0,
       firstTimestamp: Number(item.date?.uts || Number.MAX_SAFE_INTEGER),
     };
     variation.scrobbleCount += 1;
@@ -163,24 +171,32 @@ export function normalizeScrobbleItems(items, config) {
   ]));
   const ignoredArtists = new Set(config.ignoreArtists || []);
   const minThreshold = config.minScrobbleThreshold || 1;
+  const applyTrackMap = getDefaultTrackMapNormalizer();
   const normalizedCounts = new Map();
   const itemKeys = items.map(item => {
     const artist = item.artist?.['#text'] || '';
     const track = item.name || '';
     const album = item.album?.['#text'] || '';
+    if (ignoredArtists.has(artist)) {
+      return { key: null, excluded: true };
+    }
+    const mapped = applyTrackMap(artist, album, track);
+    if (ignoredArtists.has(mapped.artist)) {
+      return { key: null, excluded: true, trackMapExcluded: false };
+    }
     const key = JSON.stringify([
-      cleanText(artist, config, 'artist'),
-      cleanText(track, config, 'track'),
-      cleanText(album, config, 'album'),
+      cleanText(mapped.artist, config, 'artist'),
+      cleanText(mapped.track, config, 'track'),
+      cleanText(mapped.album, config, 'album'),
     ]);
-    if (!ignoredArtists.has(artist)) normalizedCounts.set(key, (normalizedCounts.get(key) || 0) + 1);
-    return { key, artist };
+    normalizedCounts.set(key, (normalizedCounts.get(key) || 0) + 1);
+    return { key, excluded: false, trackMapExcluded: mapped.excluded };
   });
 
   return items.flatMap((item, index) => {
-    const { key, artist } = itemKeys[index];
-    const count = normalizedCounts.get(key) || 0;
-    if (ignoredArtists.has(artist) || count < minThreshold) return [];
+    const { key, excluded, trackMapExcluded } = itemKeys[index];
+    const count = key ? (normalizedCounts.get(key) || 0) : 0;
+    if (excluded || count < minThreshold) return [];
     const canonical = canonicalByKey.get(key);
     if (!canonical) return [item];
     const normalized = { ...item, name: canonical.track };
@@ -199,8 +215,11 @@ export function normalizeScrobbleItems(items, config) {
       track: item.name || '',
       album: item.album?.['#text'] || item.album?.name || item.album || '',
     };
-    if (original.artist !== canonical.artist || original.track !== canonical.track || original.album !== canonical.album) {
-      normalized.normalization = { original };
+    if (original.artist !== canonical.artist || original.track !== canonical.track || original.album !== canonical.album || trackMapExcluded) {
+      normalized.normalization = {
+        ...(original.artist !== canonical.artist || original.track !== canonical.track || original.album !== canonical.album ? { original } : {}),
+        ...(trackMapExcluded ? { trackMapExcluded: true } : {}),
+      };
     }
     return [normalized];
   });

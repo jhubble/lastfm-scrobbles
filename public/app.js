@@ -404,6 +404,9 @@ async function fetchLocalData(silent = false, loadingMessage = '') {
   const username = document.getElementById('username').value.trim();
   if (!username) return alert('Please enter a username');
 
+  const btnFetch = !silent ? document.getElementById('btnFetch') : null;
+  if (btnFetch && window.setButtonLoading) window.setButtonLoading(btnFetch, true);
+
   if (!silent || loadingMessage) setStatus(loadingMessage || 'Loading saved scrobbles…', 'active');
   try {
     const res = await fetch(`/api/scrobbles/${encodeURIComponent(username)}`);
@@ -473,6 +476,8 @@ async function fetchLocalData(silent = false, loadingMessage = '') {
         : err.message;
       setStatus('Could not load saved scrobbles. ' + message);
     }
+  } finally {
+    if (btnFetch && window.setButtonLoading) window.setButtonLoading(btnFetch, false);
   }
 }
 
@@ -488,6 +493,8 @@ async function downloadAll(options = {}) {
   addActivityLog(`🚀 Starting download for "${username}" (throttle: ${throttleMs}ms, ${restart ? 'restart from page 1' : 'resuming if partial'})...`, 'info');
 
   setButtonsBusy(true);
+  const actionButton = document.getElementById(restart ? 'btnRestart' : 'btnDownload');
+  if (actionButton && window.setButtonLoading) window.setButtonLoading(actionButton, true, { restoreDisabled: false });
 
   const progressBox = document.getElementById('progressBox');
   if (progressBox) progressBox.style.display = 'block';
@@ -538,6 +545,8 @@ async function downloadAll(options = {}) {
     setStatus('Error starting download: ' + err.message);
     addActivityLog(`❌ Error starting download: ${err.message}`, 'error');
     setButtonsBusy(false);
+  } finally {
+    if (actionButton && window.setButtonLoading) window.setButtonLoading(actionButton, false, { restoreDisabled: false });
   }
 }
 
@@ -556,6 +565,8 @@ async function pauseDownload() {
 
   setStatus('Requesting pause...');
   addActivityLog('⏸️ Pausing download...', 'info');
+  const btnPause = document.getElementById('btnPause');
+  if (btnPause && window.setButtonLoading) window.setButtonLoading(btnPause, true);
   try {
     const res = await fetch('/api/scrobbles/download-cancel', {
       method: 'POST',
@@ -581,6 +592,8 @@ async function pauseDownload() {
       stack: err.stack,
     });
     setStatus('Error pausing download: ' + err.message);
+  } finally {
+    if (btnPause && window.setButtonLoading) window.setButtonLoading(btnPause, false);
   }
 }
 
@@ -594,6 +607,8 @@ async function syncNewer() {
   setStatus('Fetching newer scrobbles from Last.fm… Your saved library is loaded; this checks for recent plays.', 'active');
   addActivityLog(`🔄 Checking for newer scrobbles (throttle: ${throttleMs}ms)...`, 'info');
   setButtonsBusy(true);
+  const btnSync = document.getElementById('btnSync');
+  if (btnSync && window.setButtonLoading) window.setButtonLoading(btnSync, true, { restoreDisabled: false });
   try {
     const res = await fetch('/api/scrobbles/sync', {
       method: 'POST',
@@ -617,6 +632,7 @@ async function syncNewer() {
     setStatus('Error during sync: ' + err.message);
     addActivityLog(`❌ Error during sync: ${err.message}`, 'error');
   } finally {
+    if (btnSync && window.setButtonLoading) window.setButtonLoading(btnSync, false, { restoreDisabled: false });
     setButtonsBusy(false);
   }
 }
@@ -1198,6 +1214,10 @@ async function startMusicBrainz(options = {}) {
   const restart = Boolean(options.restart);
   setMbStatus(restart ? 'Starting full fresh enrichment...' : options.improbableOnly ? 'Refreshing improbable release dates...' : 'Starting enrichment...');
   setMbButtonsBusy(true);
+  const mbActionButton = document.getElementById(
+    restart ? 'btnMbRestart' : options.improbableOnly ? 'btnMbRefreshImprobable' : 'btnMbStart'
+  );
+  if (mbActionButton && window.setButtonLoading) window.setButtonLoading(mbActionButton, true, { restoreDisabled: false });
 
   const progressBox = document.getElementById('mbProgressBox');
   if (progressBox) progressBox.style.display = 'block';
@@ -1221,6 +1241,8 @@ async function startMusicBrainz(options = {}) {
   } catch (err) {
     setMbStatus(`Error starting enrichment: ${err.message}`);
     setMbButtonsBusy(false);
+  } finally {
+    if (mbActionButton && window.setButtonLoading) window.setButtonLoading(mbActionButton, false, { restoreDisabled: false });
   }
 }
 
@@ -1233,6 +1255,8 @@ async function pauseMusicBrainz() {
   if (!username) return;
 
   setMbStatus('Stopping MusicBrainz lookup and saving progress...');
+  const btnMbPause = document.getElementById('btnMbPause');
+  if (btnMbPause && window.setButtonLoading) window.setButtonLoading(btnMbPause, true);
   try {
     const res = await fetch('/api/musicbrainz/pause', {
       method: 'POST',
@@ -1243,6 +1267,8 @@ async function pauseMusicBrainz() {
     setMbStatus(data.message || 'Stop requested; saving current progress');
   } catch (err) {
     setMbStatus(`Error stopping: ${err.message}`);
+  } finally {
+    if (btnMbPause && window.setButtonLoading) window.setButtonLoading(btnMbPause, false);
   }
 }
 

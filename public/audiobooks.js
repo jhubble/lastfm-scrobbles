@@ -90,6 +90,7 @@
   };
   const musicBrainzCategory = (_username, track) => musicBrainzClassifications[musicBrainzKey(track)] || 'unknown';
   const automaticCategory = track => {
+    if (track.normalization?.trackMapExcluded) return 'audiobook';
     const fromMusicBrainz = musicBrainzCategory('', track);
     return fromMusicBrainz !== 'unknown' ? fromMusicBrainz : guess(track);
   };

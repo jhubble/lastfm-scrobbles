@@ -589,17 +589,16 @@ document.getElementById('applyBulkCategory').addEventListener('click', async eve
     requestedEntityCount: entitiesToUpdate.length,
     entities: entitiesToUpdate,
   });
-  button.disabled = true;
-  try {
-    const result = await ScrobbleCategories.setCategories(username, entitiesToUpdate, category);
-    console.info('[Analysis Bulk Category] Request complete', result);
-    ScrobbleCategories.prepare(scrobbles);
-    await updateAnalysis();
-  } catch (error) {
-    alert(error.message);
-  } finally {
-    button.disabled = false;
-  }
+  await window.withButtonSpinner(button, async () => {
+    try {
+      const result = await ScrobbleCategories.setCategories(username, entitiesToUpdate, category);
+      console.info('[Analysis Bulk Category] Request complete', result);
+      ScrobbleCategories.prepare(scrobbles);
+      await updateAnalysis();
+    } catch (error) {
+      alert(error.message);
+    }
+  });
 });
 
 function setRollingRange(days, label) {
